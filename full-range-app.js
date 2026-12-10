@@ -2572,19 +2572,23 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
     }
     
     // Shift+Insert вставляет паузу перед выделенным элементом
-    insertRestBefore() {
+    // Пауза при наборе встаёт ПОСЛЕ выделенной ноты: так мелодия
+    // набирается слева направо. Без выделения - в конец мелодии
+    insertRestAfter() {
         const element = this.selectedElement();
-        const index = element ? this.notes.indexOf(element) : this.notes.length;
-        
+        const index = element
+            ? this.notes.indexOf(element) + 1
+            : this.notes.length;
+
         this.pushHistory();
         const restId = this.addRest(index, { silent: true });
         if (!restId) return false;
-        
+
         this.relayout();
         this.selectNote(restId);
         this.updateStatus(t('status.restInserted'));
         this.scheduleAutosave();
-        
+
         return true;
     }
     
@@ -7210,9 +7214,9 @@ document.addEventListener('DOMContentLoaded', () => {
     
     // Паузы
     document.getElementById('btn-add-rest').addEventListener('click', () => {
-        // Если нота выделена, пауза встаёт перед ней: так удобнее
-        // набирать. Без выделения - в конец мелодии
-        staffManager.insertRestBefore();
+        // Если нота выделена, пауза встаёт после неё: набираем слева
+        // направо. Без выделения - в конец мелодии
+        staffManager.insertRestAfter();
         });
     
     // Темп и воспроизведение
@@ -7744,7 +7748,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (event.key === 'Insert') {
             event.preventDefault();
             if (event.shiftKey) {
-                staffManager.insertRestBefore();
+                staffManager.insertRestAfter();
             } else {
                 staffManager.insertNoteBefore();
             }
