@@ -3852,78 +3852,38 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
         return noteMap[noteName] || { positionId: 1, displayName: noteName, hasFingering: false, fingering: null, variants: 1 };
     }
     
-    // Позиция ноты на стане по букве и октаве: C2 - первая снизу ступень
-    staffPositionOf(noteName) {
-        const letters = { C: 0, D: 1, E: 2, F: 3, G: 4, A: 5, B: 6 };
-        const match = /^([A-G])[#b]?(-?\d+)$/.exec(String(noteName || ''));
-        if (!match) return null;
-        return letters[match[1]] + 1 + 7 * (Number(match[2]) - 2);
-    }
-
-    // Высота ноты по написанию: C#6 и Db6 дают одно и то же число
-    pitchOfNoteName(noteName) {
-        const letters = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
-        const match = /^([A-G])([#b]?)(-?\d+)$/.exec(String(noteName || ''));
-        if (!match) return null;
-        const shift = match[2] === '#' ? 1 : (match[2] === 'b' ? -1 : 0);
-        return (Number(match[3]) + 1) * 12 + letters[match[1]] + shift;
-    }
-
-    // Двойники по высоте: одна аппликатура на C#6 и Db6, на B#5 и C6 и т.д.
+    // Обычные энгармонические пары: C#/Db, D#/Eb, F#/Gb, G#/Ab, A#/Bb.
+    // Редкие написания (B#5, Cb4, E#6, Fb6) и новые имена не трогаем:
+    // в таблице аппликатур их намеренно нет
     prepareEnharmonicNotes() {
         const map = this._noteMap;
         if (!map) return;
 
-        const sharpNames = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-        const flatNames = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+        const pairs = [
+            ['C#', 'Db'],
+            ['D#', 'Eb'],
+            ['F#', 'Gb'],
+            ['G#', 'Ab'],
+            ['A#', 'Bb']
+        ];
 
-        const pitches = Object.keys(map)
-            .map(name => this.pitchOfNoteName(name))
-            .filter(pitch => pitch !== null);
-        if (!pitches.length) return;
+        pairs.forEach(pair => {
+            for (let octave = 1; octave <= 7; octave++) {
+                const sharp = map[pair[0] + octave];
+                const flat = map[pair[1] + octave];
+                if (!sharp || !flat) continue;
 
-        const lowest = Math.min.apply(null, pitches);
-        const highest = Math.max.apply(null, pitches);
+                const source = (sharp.hasFingering && sharp.fingering) ? sharp
+                    : ((flat.hasFingering && flat.fingering) ? flat : null);
+                if (!source) continue;
 
-        // Недостающие написания: у F#6 не было пары Gb6, у Cb2 - B1
-        for (let pitch = lowest; pitch <= highest; pitch++) {
-            const pitchClass = ((pitch % 12) + 12) % 12;
-            const octave = Math.floor(pitch / 12) - 1;
-            [sharpNames[pitchClass], flatNames[pitchClass]].forEach(letter => {
-                const name = letter + octave;
-                if (map[name]) return;
-                map[name] = {
-                    positionId: this.staffPositionOf(name),
-                    displayName: name,
-                    hasFingering: false,
-                    fingering: null,
-                    variants: 1
-                };
-            });
-        }
-
-        // Аппликатуру с двойника переносим: высота одна - палец один
-        const byPitch = {};
-        Object.keys(map).forEach(name => {
-            const pitch = this.pitchOfNoteName(name);
-            if (pitch === null) return;
-            if (!byPitch[pitch]) byPitch[pitch] = [];
-            byPitch[pitch].push(name);
-        });
-
-        Object.keys(byPitch).forEach(key => {
-            const group = byPitch[key];
-            const source = group
-                .map(name => map[name])
-                .filter(info => info.hasFingering && info.fingering)[0];
-            if (!source) return;
-            group.forEach(name => {
-                const info = map[name];
-                if (info.hasFingering && info.fingering) return;
-                info.hasFingering = true;
-                info.fingering = source.fingering;
-                info.variants = source.variants || 1;
-            });
+                [sharp, flat].forEach(info => {
+                    if (info.hasFingering && info.fingering) return;
+                    info.hasFingering = true;
+                    info.fingering = source.fingering;
+                    info.variants = source.variants || 1;
+                });
+            }
         });
     }
 
