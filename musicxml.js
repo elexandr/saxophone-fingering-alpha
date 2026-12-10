@@ -355,6 +355,9 @@
         field('sax-fingering-accompaniment-linked',
             settings.accompanimentShiftLinked === false ? 'false' : 'true');
         field('sax-fingering-set', meta.fingeringSet || '');
+        // Темп дублируем в расширениях: стандартный <sound tempo> может
+        // не дойти (чужой редактор), а свой файл должен помнить темп
+        field('sax-fingering-tempo', settings.tempo);
 
         var out = [
             '    <identification>',
@@ -819,6 +822,7 @@
             else if (name === 'sax-fingering-sounding-names') settings.soundingNames = value === 'true';
             else if (name === 'sax-fingering-accompaniment-shift') settings.accompanimentShift = Number(value);
             else if (name === 'sax-fingering-accompaniment-linked') settings.accompanimentShiftLinked = value === 'true';
+            else if (name === 'sax-fingering-tempo') settings.tempo = Number(value);
             else if (name === 'sax-fingering-set') meta.fingeringSet = value;
             else if (name === 'sax-fingering-model') meta.model = Number(value);
             else if (name === 'sax-fingering-version') meta.version = value;
@@ -861,7 +865,12 @@
         var beats = textOf(body, 'beats');
         var beatType = textOf(body, 'beat-type');
         // Темп и тональность бывают только в одной из партий, поэтому ищем и в файле
-        var tempoMatch = /<sound[^>]*tempo="([\d.]+)"/.exec(body) || /<sound[^>]*tempo="([\d.]+)"/.exec(text);
+        // Темп: у своих файлов есть <sound tempo>, у чужих бывает только
+        // <metronome><per-minute>: читаем оба, иначе темп теряется
+        var tempoMatch = /<sound[^>]*tempo="([\d.]+)"/.exec(body) ||
+            /<sound[^>]*tempo="([\d.]+)"/.exec(text) ||
+            /<per-minute>([\d.]+)<\/per-minute>/.exec(body) ||
+            /<per-minute>([\d.]+)<\/per-minute>/.exec(text);
 
         var fifthsMatch = /<fifths>(-?\d+)<\/fifths>/.exec(body) || /<fifths>(-?\d+)<\/fifths>/.exec(text);
 

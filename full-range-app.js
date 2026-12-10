@@ -6406,6 +6406,9 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
                 saxShift: this.saxShift,
                 soundingNames: this.soundingNames,
                 keyFifths: this.keyFifths,
+                // Темп едет в файл и в стандартном <sound tempo>,
+                // и в расширениях: при открытии вернётся сохранённый
+                tempo: this.tempo,
                 // Партии сопровождения пишутся уже в звучащей высоте: сдвиг
                 // вложен в сами ноты, поэтому в настройках остаётся 0.
                 // Иначе при открытии файла сдвиг применился бы второй раз
@@ -6965,7 +6968,10 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
 
         if (this.afterShiftChange) this.afterShiftChange();
 
-        if (parsed.tempo) this.setTempo(parsed.tempo);
+        // Темп: стандартное поле файла, иначе - наше расширение
+        const fileTempo = parsed.tempo ||
+            (settings && typeof settings.tempo === 'number' ? settings.tempo : 0);
+        if (fileTempo) this.setTempo(fileTempo);
         this.applyFileTimeSignature(parsed.timeSignature);
 
         // Тональность из файла: нужна, чтобы записать её обратно правильно
