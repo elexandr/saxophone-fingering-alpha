@@ -199,6 +199,17 @@
         return measures;
     }
 
+    // Какой знак альтерации рисовать: имя элемента <accidental>
+    function accidentalXmlName(noteName) {
+        var pitch = pitchOf(noteName);
+        if (!pitch) return '';
+        if (pitch.alter === 1) return 'sharp';
+        if (pitch.alter === 2) return 'double-sharp';
+        if (pitch.alter === -1) return 'flat';
+        if (pitch.alter === -2) return 'flat-flat';
+        return '';
+    }
+
     function durationXml(element, type) {
         var ticks = Math.round(beatsOf(element) * DIVISIONS);
         if (ticks <= 0) ticks = DIVISIONS;
@@ -256,6 +267,14 @@
         notes.push(indent + '    <voice>1</voice>');
         if (duration.typeXml) notes.push(indent + '    ' + duration.typeXml.trim());
         if (duration.dotXml) notes.push(indent + '    ' + duration.dotXml.trim());
+
+        // Знак альтерации пишем явно: чужие программы нарисуют именно его,
+        // а не тот, что подсказывает ключ. Так в одной пьесе могут ужиться
+        // диезы и бемоли
+        var accidentalName = accidentalXmlName(element.noteName);
+        if (accidentalName) {
+            notes.push(indent + '    <accidental>' + accidentalName + '</accidental>');
+        }
 
         var tuplet = element.tuplet;
         if (tuplet && tuplet.actual && tuplet.normal) {

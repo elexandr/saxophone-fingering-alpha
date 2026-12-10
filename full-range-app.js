@@ -4509,6 +4509,69 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
         this.updateStatus(t(mode === 'sharps' ? 'status.sharps' : 'status.flats'));
     }
     
+    // Диезы и бемоли для выделенных нот, а если ничего не выделено - для
+    // всей мелодии. Смешанные знаки в одной пьесе: каждая нота хранит
+    // своё написание, поэтому выбор можно делать по частям
+    convertAccidentalsMode(mode) {
+        if (mode !== 'sharps' && mode !== 'flats') return false;
+
+        const selection = this.selectedElements()
+            .filter(element => !element.isRest);
+        const targets = selection.length
+            ? selection
+            : this.notes.filter(element => !element.isRest);
+        if (!targets.length) return false;
+
+        this.pushHistory();
+        let changed = 0;
+
+        targets.forEach(element => {
+            const converted = this.convertNoteName(element.noteName, mode);
+            if (!converted) return;
+
+            const info = this.getNoteInfoByName(converted);
+            if (!info) return;
+            const position = this.positions.find(item => item.id === info.positionId);
+            if (!position || !element.element) return;
+
+            if (element.noteName !== converted) changed++;
+            element.noteName = converted;
+            element.displayName = info.displayName;
+            element.accidental = this.accidentalOf(info.displayName);
+            element.positionId = info.positionId;
+            element.y = position.y;
+            element.stemUp = position.y > STAFF_MIDDLE_LINE_Y;
+            element.fingering = info.fingering;
+            element.fingeringBase = info.fingering
+                ? info.fingering.replace(/_v\d+\.jpg$/, '') : null;
+            element.hasFingering = info.hasFingering;
+            element.variants = info.variants || 1;
+            element.currentVariant = Math.min(element.currentVariant || 1, element.variants);
+            if (element.fingeringBase) {
+                element.fingering = element.fingeringBase + '_v' +
+                    element.currentVariant + '.jpg';
+            }
+
+            element.element.style.top = position.y + 'px';
+            element.element.setAttribute('data-stem', element.stemUp ? 'up' : 'down');
+            const label = element.element.querySelector('.note-label');
+            if (label) label.textContent = this.displayNoteName(info.displayName);
+            this.refreshElement(element);
+        });
+
+        const selectedNote = this.notes.find(note => note.id === this.selectedNoteId);
+        if (selectedNote) {
+            document.getElementById('selected-note').textContent = selectedNote.isRest
+                ? t('rest.word') : selectedNote.displayName;
+            this.updateFingering(selectedNote);
+        }
+
+        this.relayout();
+        this.scheduleAutosave();
+        this.updateStatus(t(mode === 'sharps' ? 'status.sharps' : 'status.flats'));
+        return changed;
+    }
+
     // Энгармоническая замена: C#4 <-> Db4 и так далее
     convertNoteName(noteName, mode) {
         const replacements = {
@@ -4885,6 +4948,24 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             return null;
         }
         
+        // Написание нот по ключу: в бемольных тональностях пишем бемолями,
+        // в диезных - диезами. Если знаков при ключе нет, остаётся
+        // настройка (сядем на текущий режим)
+        const midiFifths = parsed.keySignature &&
+            typeof parsed.keySignature.fifths === 'number'
+            ? parsed.keySignature.fifths : null;
+        const spellingMode = midiFifths === null
+            ? this.displayMode
+            : (midiFifths < 0 ? 'flats' : (midiFifths > 0 ? 'sharps' : this.displayMode));
+        if (spellingMode === 'flats') {
+            converted.elements.forEach(element => {
+                if (element.isRest) return;
+                element.noteName = this.convertNoteName(element.noteName, 'flats');
+                element.displayName = element.noteName;
+            });
+        }
+        this.displayMode = spellingMode;
+
         // Размер может меняться по ходу пьесы: тогда тактовые черты пришли
         // из файла (hasBarLine), и стан рисует их в ручном режиме. Режим
         // ставим до разметки, чтобы не перерисовывать стан лишний раз
@@ -7213,6 +7294,14 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     
     // Паузы
+    // Диезы и бемоли: выделенные ноты, а без выделения - вся мелодия
+    document.getElementById('btn-accidentals-sharps').addEventListener('click', () => {
+        staffManager.convertAccidentalsMode('sharps');
+    });
+    document.getElementById('btn-accidentals-flats').addEventListener('click', () => {
+        staffManager.convertAccidentalsMode('flats');
+    });
+
     document.getElementById('btn-add-rest').addEventListener('click', () => {
         // Если нота выделена, пауза встаёт после неё: набираем слева
         // направо. Без выделения - в конец мелодии
