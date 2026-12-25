@@ -1554,6 +1554,7 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
         anchor.innerHTML = this.glyphMarkup(element) +
             this.durationPanelMarkup(element) +
             (this.showNoteNames && !element.isRest ? `<div class="note-label">${this.displayNoteName(element.noteName)}</div>` : '');
+        this.syncNoteLabel(element);
         
         anchor.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -1860,6 +1861,16 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
     }
     
     // Перерисовка знака и окошка длительности без изменения положения элемента
+    // Подпись ноты при штиле вниз - под штилем и ниже рёбер: при штиле
+    // вверх подпись остаётся под головкой (14px от центра)
+    syncNoteLabel(element) {
+        if (!element || !element.element || element.isRest) return;
+        const label = element.element.querySelector('.note-label');
+        if (!label) return;
+        const top = element.stemUp ? 14 : ((element.beamStemLength || 44) + 8);
+        label.style.top = top + 'px';
+    }
+
     refreshElement(element) {
         const anchor = element.element;
         if (!anchor) return;
@@ -1870,6 +1881,7 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             holder.innerHTML = this.glyphMarkup(element);
             svg.replaceWith(holder.firstElementChild);
         }
+        this.syncNoteLabel(element);
         
         const button = anchor.querySelector('.duration-btn');
         if (button) {
@@ -4452,7 +4464,10 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
         this.staffContainers.forEach(staff => {
             const wrapper = staff.parentElement;
             if (wrapper) wrapper.style.height = height + 'px';
-            staff.style.transform = 'translateY(-' + offset + 'px)';
+            // Сдвигаем стан не transform-ом (он делает стан отдельным слоем
+            // наложения, и подписи нот не могут подняться выше рёбер),
+            // а обычным относительным смещением
+            staff.style.top = (-offset) + 'px';
         });
     }
     
@@ -4466,6 +4481,7 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             const existing = note.element.querySelector('.note-label');
             if (show && !existing) {
                 note.element.insertAdjacentHTML('beforeend', `<div class="note-label">${this.displayNoteName(note.displayName)}</div>`);
+                this.syncNoteLabel(note);
             } else if (!show && existing) {
                 existing.remove();
             }

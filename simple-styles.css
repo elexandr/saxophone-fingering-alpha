@@ -1113,7 +1113,8 @@ body.many-selected .note-anchor .duration-panel {
     position: absolute;
     width: 0;
     height: 0;
-    z-index: 10;
+    /* z-index не задаём: иначе каждая нота - свой слой, и подпись одной
+       ноты не может подняться выше штилей и рёбер соседних нот */
 }
 
 .note-anchor.menu-open {
@@ -1125,6 +1126,8 @@ body.many-selected .note-anchor .duration-panel {
     overflow: visible;
     pointer-events: none;
     cursor: pointer;
+    /* Глифы выше тактовых черт (5) и знаков репризы (6) */
+    z-index: 10;
 }
 
 .glyph-halo {
@@ -1183,6 +1186,8 @@ body.many-selected .note-anchor .duration-panel {
     border-radius: 3px;
     padding: 1px 3px;
     pointer-events: none;
+    /* Подписи нот - на верхнем слое: выше глифов, штилей, рёбер и лиг */
+    z-index: 20;
 }
 
 .note-anchor.selected .note-label {
