@@ -1532,6 +1532,8 @@
             while ((wordMatch = wordRe.exec(inner))) {
                 var wordText = unescapeXml(wordMatch[1]).trim();
                 if (!wordText) continue;
+                // Служебная пометка сборщика пособий: не указание, на стане не нужна
+                if (/^сверено\s+по\s+скану$/i.test(wordText)) continue;
                 marks.words = marks.words || [];
                 marks.words.push({ text: wordText, placement: placement || 'above' });
             }
