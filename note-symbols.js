@@ -103,15 +103,15 @@
         var sign = String(accidental);
         // Бекар: знак отмены (внутри такта после диеза/бемоля или при ключе)
         if (sign === 'natural') {
-            return '<text class="glyph-accidental" x="-17" y="5" text-anchor="middle" ' +
-                'font-family="Georgia, \'Times New Roman\', serif" font-size="16" fill="#111111">\u266E</text>';
+            return '<text class="glyph-accidental" x="-18" y="7" text-anchor="middle" ' +
+                'font-family="Georgia, \'Times New Roman\', serif" font-size="22" fill="#111111">\u266E</text>';
         }
         if (!/^#+$|^b+$/.test(sign)) return '';
         var glyph = sign.charAt(0) === '#' ? '#' : '\u266D';
         var out = '';
         for (var i = 0; i < sign.length; i++) {
-            out += '<text class="glyph-accidental" x="' + (-17 - i * 7) + '" y="5" text-anchor="middle" ' +
-                'font-family="Georgia, \'Times New Roman\', serif" font-size="16" fill="#111111">' +
+            out += '<text class="glyph-accidental" x="' + (-18 - i * 10) + '" y="7" text-anchor="middle" ' +
+                'font-family="Georgia, \'Times New Roman\', serif" font-size="22" fill="#111111">' +
                 glyph + '</text>';
         }
         return out;
