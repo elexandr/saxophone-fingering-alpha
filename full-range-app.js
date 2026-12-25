@@ -2954,6 +2954,90 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             keyAtNote.set(element.id, runningKey);
         });
 
+        // Направление штилей в группах с рёбрами и сторона каждой
+        // фразировочной лиги нужны до рисования: лига может переходить на
+        // следующую строку, и её половины должны идти с одной стороны
+        const applyBeamDirection = groupNotes => {
+            let fileDirection = null;
+            let farthest = null;
+            groupNotes.forEach(note => {
+                if (note.stem === 'up' || note.stem === 'down') fileDirection = note.stem;
+                const distance = Math.abs(note.y - STAFF_MIDDLE_LINE_Y);
+                if (!farthest || distance > farthest.distance) {
+                    farthest = { distance: distance, up: note.y > STAFF_MIDDLE_LINE_Y };
+                }
+            });
+            const groupUp = fileDirection ? fileDirection === 'up' : farthest.up;
+            groupNotes.forEach(note => {
+                const wanted = (note.stem === 'up' || note.stem === 'down')
+                    ? note.stem === 'up' : groupUp;
+                if (note.stemUp !== wanted) {
+                    note.stemUp = wanted;
+                    if (note.element) {
+                        note.element.setAttribute('data-stem', wanted ? 'up' : 'down');
+                    }
+                }
+            });
+        };
+        let globalBeam = null;
+        this.notes.forEach(note => {
+            if (note.isRest) return;
+            const primary = (note.beams || []).filter(beam => beam.number === 1)[0];
+            if (!primary) { globalBeam = null; return; }
+            if (primary.value === 'begin') {
+                if (globalBeam) applyBeamDirection(globalBeam);
+                globalBeam = [note];
+            } else if (primary.value === 'continue' && globalBeam) {
+                globalBeam.push(note);
+            } else if (primary.value === 'end' && globalBeam) {
+                globalBeam.push(note);
+                applyBeamDirection(globalBeam);
+                globalBeam = null;
+            } else if (primary.value !== 'continue' && primary.value !== 'end') {
+                globalBeam = null;
+            }
+        });
+        if (globalBeam) applyBeamDirection(globalBeam);
+
+        // Сторона лиги и её высота на переносе строки: считаем по всем нотам
+        // лиги, от начала до конца. Края препятствий - головки, штили с
+        // рёбрами и артикуляции; половины на разных строках пойдут с одной
+        // стороны и на краю строки сойдутся на высоте breakY
+        const slurInfo = new Map();
+        let slurOpen = null;
+        this.notes.forEach((note, noteIndex) => {
+            if (note.isRest) return;
+            if (note.slurStart) slurOpen = { note: note, index: noteIndex };
+            if (note.slurEnd && slurOpen) {
+                if (slurOpen.note !== note) {
+                    let upCount = 0;
+                    let downCount = 0;
+                    for (let i = slurOpen.index; i <= noteIndex; i++) {
+                        const inner = this.notes[i];
+                        if (inner.isRest) continue;
+                        if (inner.stemUp) upCount++; else downCount++;
+                    }
+                    const above = downCount > upCount ||
+                        (downCount === upCount && !slurOpen.note.stemUp);
+                    const clearance = 6;
+                    let extreme = above ? Infinity : -Infinity;
+                    for (let i = slurOpen.index; i <= noteIndex; i++) {
+                        const inner = this.notes[i];
+                        if (inner.isRest) continue;
+                        const rect = inner.element.closest('.system').getBoundingClientRect();
+                        const edge = this.slurEdge(inner, rect, above);
+                        extreme = above ? Math.min(extreme, edge) : Math.max(extreme, edge);
+                    }
+                    slurInfo.set(slurOpen.note.id, {
+                        above: above,
+                        breakY: extreme + (above ? -(clearance + 8) : (clearance + 8))
+                    });
+                }
+                slurOpen = null;
+            }
+        });
+        this.slurInfo = slurInfo;
+
         // Лига, начавшаяся в прошлой строке: дорисовываем её начало слева
         let carriedSlur = null;
         let carriedTie = null;
@@ -3032,25 +3116,36 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
                         note: note,
                         x: box.center + (up ? 7 : -7),
                         headY: box.headY,
-                        up: up,
-                        tip: box.headY + (up ? -44 : 44)
+                        up: up
                     };
                 });
                 const first = points[0];
                 const last = points[points.length - 1];
-                const beamAt = x => {
-                    if (Math.abs(last.x - first.x) < 0.01) return first.tip;
-                    const share = (x - first.x) / (last.x - first.x);
-                    return first.tip + (last.tip - first.tip) * share;
-                };
+                // Наклон ребра - от первого штиля к последнему, но не круче
+                // 14 px на группу: иначе при скачке высоты средние штили
+                // приходилось бы обрезать или тянуть до предела
+                const NATURAL_STEM = 44;
+                const naturalFrom = first.headY + (first.up ? -NATURAL_STEM : NATURAL_STEM);
+                const naturalTo = last.headY + (first.up ? -NATURAL_STEM : NATURAL_STEM);
+                const maxTilt = 14;
+                const tilt = Math.max(-maxTilt, Math.min(maxTilt, naturalTo - naturalFrom));
+                const slope = Math.abs(last.x - first.x) < 0.01 ? 0 : tilt / (last.x - first.x);
+                // Линия ребра: самая дальняя от ребра нота получает обычный
+                // штиль (44), остальные - не короче. Тогда ни один штиль не
+                // обрывается до ребра и не вылезает за него
+                const sameDirection = points.filter(point => point.up === first.up);
+                const extremes = sameDirection.map(point => point.headY - slope * point.x);
+                const base = first.up
+                    ? Math.min.apply(null, extremes) - NATURAL_STEM
+                    : Math.max.apply(null, extremes) + NATURAL_STEM;
+                const beamAt = x => base + slope * x;
 
-                // Штили средних нот дотягиваем (или укорачиваем) до линии ребра
+                // Штили дотягиваем (или укорачиваем) до линии ребра
                 points.forEach(point => {
                     const length = point.up
                         ? point.headY - beamAt(point.x)
                         : beamAt(point.x) - point.headY;
-                    const stemLength = Math.max(26, Math.min(90,
-                        Math.round(length * 10) / 10));
+                    const stemLength = Math.max(26, Math.round(length * 10) / 10);
                     const key = (point.up ? 'u' : 'd') + ':' + stemLength;
                     if (point.note.beamRenderKey !== key) {
                         point.note.beamStemLength = stemLength;
@@ -3134,7 +3229,9 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             // Лига из прошлой строки: половина дуги от левого края до её конца
             if (carriedSlur && notes[0]) {
                 const endNote = notes.find(n => n.slurEnd) || notes[0];
-                shapes.push(this.halfSlur(carriedSlur, endNote, systemRect, 'left'));
+                const endIndex = notes.indexOf(endNote);
+                shapes.push(this.halfSlur(carriedSlur, endNote, systemRect, 'left',
+                    notes.slice(0, endIndex + 1)));
                 carriedSlur = null;
             }
 
@@ -3180,7 +3277,8 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
 
             // Лига не закрылась в этой строке: рисуем половину до правого края
             if (openSlur && notes.length) {
-                shapes.push(this.halfSlur(openSlur, notes[notes.length - 1], systemRect, 'right'));
+                shapes.push(this.halfSlur(openSlur, notes[notes.length - 1], systemRect, 'right',
+                    notes.slice(notes.indexOf(openSlur))));
                 carriedSlur = openSlur;
             }
 
@@ -3335,6 +3433,26 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             x2.toFixed(1) + ' ' + y2.toFixed(1) + '"/>';
     }
 
+    // Край препятствия для лиги: головка, штиль с ребром, знак артикуляции.
+    // above - лига сверху; для неё важен верхний край, для нижней - нижний
+    slurEdge(note, systemRect, above) {
+        const box = this.noteBox(note, systemRect);
+        const stemLength = note.beamStemLength || 44;
+        let edge = above ? box.headY - 8 : box.headY + 8;
+        if (above) {
+            if (note.stemUp) edge = Math.min(edge, box.headY - stemLength - 3);
+            if (note.articulations && note.articulations.length) {
+                // Артикуляции рисуются над станом: точка, клин, черта
+                const artTop = Math.min(STAFF_MAIN_TOP, box.headY - 16) - 12 -
+                    (note.articulations.length - 1) * 11 - 6;
+                edge = Math.min(edge, artTop);
+            }
+        } else if (!note.stemUp) {
+            edge = Math.max(edge, box.headY + stemLength + 3);
+        }
+        return edge;
+    }
+
     slurArc(from, to, notes, systemRect) {
         const a = this.noteBox(from, systemRect);
         const b = this.noteBox(to, systemRect);
@@ -3342,18 +3460,27 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             const box = this.noteBox(n, systemRect);
             return box.center > a.center && box.center < b.center;
         });
-        const heads = [a.headY, b.headY].concat(between.map(n => this.noteBox(n, systemRect).headY));
-        // Фразировочная лига тоже идёт со стороны, свободной от штилей
-        const above = !from.stemUp;
-        const base = above ? Math.min.apply(null, heads) - 18 : Math.max.apply(null, heads) + 18;
-        const lift = above ? -22 : 22;
-        // Концы дуги садим на края головок
+        const span = [from].concat(between, [to]);
+        // Сторона лиги: напротив большинства штилей (при равенстве - напротив
+        // штиля первой ноты). Так лига не идёт по штилям и рёбрам
+        let upCount = 0;
+        let downCount = 0;
+        span.forEach(note => { if (note.stemUp) upCount++; else downCount++; });
+        const info = this.slurInfo && this.slurInfo.get(from.id);
+        const above = info ? info.above
+            : (downCount > upCount || (downCount === upCount && !from.stemUp));
+        const edges = span.map(note => this.slurEdge(note, systemRect, above));
+        const clearance = 6;
+        const extreme = above ? Math.min.apply(null, edges) : Math.max.apply(null, edges);
+        const yStart = edges[0] + (above ? -clearance : clearance);
+        const yEnd = edges[edges.length - 1] + (above ? -clearance : clearance);
+        const peak = extreme + (above ? -(clearance + 8) : (clearance + 8));
         const x1 = a.left + a.width * 0.5;
         const x2 = b.left + b.width * 0.5;
-        return '<path class="slur" d="M ' + x1.toFixed(1) + ' ' + base.toFixed(1) +
-            ' C ' + (x1 + (x2 - x1) / 3).toFixed(1) + ' ' + (base + lift).toFixed(1) + ', ' +
-            (x1 + 2 * (x2 - x1) / 3).toFixed(1) + ' ' + (base + lift).toFixed(1) + ', ' +
-            x2.toFixed(1) + ' ' + base.toFixed(1) + '"/>';
+        return '<path class="slur" d="M ' + x1.toFixed(1) + ' ' + yStart.toFixed(1) +
+            ' C ' + (x1 + (x2 - x1) / 3).toFixed(1) + ' ' + peak.toFixed(1) + ', ' +
+            (x1 + 2 * (x2 - x1) / 3).toFixed(1) + ' ' + peak.toFixed(1) + ', ' +
+            x2.toFixed(1) + ' ' + yEnd.toFixed(1) + '"/>';
     }
 
     // --- знаки «как играть» ---
@@ -3600,19 +3727,37 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
     }
 
     // Половина фразировочной лиги до края строки: так лига переходит
-    // на следующую строку, как в нотных редакторах
-    halfSlur(from, to, systemRect, side) {
-        const a = this.noteBox(from, systemRect);
-        const b = this.noteBox(to, systemRect);
-        const above = !from.stemUp;
-        const base = above ? Math.min(a.headY, b.headY) - 18 : Math.max(a.headY, b.headY) + 18;
-        const lift = above ? -22 : 22;
+    // на следующую строку, как в нотных редакторах. span - ноты отрезка
+    // лиги в этой строке: по ним и сторона, и обход штилей
+    halfSlur(from, to, systemRect, side, span) {
+        const covered = (span && span.length) ? span : [from, to];
+        // Сторона и высота на переносе - от целой лиги (см. slurInfo)
+        const info = this.slurInfo && this.slurInfo.get(from.id);
+        let upCount = 0;
+        let downCount = 0;
+        covered.forEach(note => { if (note.stemUp) upCount++; else downCount++; });
+        const above = info ? info.above
+            : (downCount > upCount || (downCount === upCount && !from.stemUp));
+        const edges = covered.map(note => this.slurEdge(note, systemRect, above));
+        const clearance = 6;
+        const extreme = above ? Math.min.apply(null, edges) : Math.max.apply(null, edges);
+        const peak = info ? info.breakY
+            : extreme + (above ? -(clearance + 8) : (clearance + 8));
+        const a = this.noteBox(side === 'right' ? from : covered[0], systemRect);
+        const b = this.noteBox(side === 'right' ? covered[covered.length - 1] : to, systemRect);
         const x1 = side === 'right' ? (a.left + a.width * 0.5) : 6;
         const x2 = side === 'right' ? (systemRect.width - 6) : (b.left + b.width * 0.5);
-        return '<path class="slur" d="M ' + x1.toFixed(1) + ' ' + base.toFixed(1) +
-            ' C ' + (x1 + (x2 - x1) / 3).toFixed(1) + ' ' + (base + lift).toFixed(1) + ', ' +
-            (x1 + 2 * (x2 - x1) / 3).toFixed(1) + ' ' + (base + lift).toFixed(1) + ', ' +
-            x2.toFixed(1) + ' ' + base.toFixed(1) + '"/>';
+        // На краю строки обе половины сходятся на высоте peak
+        const yStart = side === 'right'
+            ? edges[0] + (above ? -clearance : clearance)
+            : peak;
+        const yEnd = side === 'right'
+            ? peak
+            : edges[edges.length - 1] + (above ? -clearance : clearance);
+        return '<path class="slur" d="M ' + x1.toFixed(1) + ' ' + yStart.toFixed(1) +
+            ' C ' + (x1 + (x2 - x1) / 3).toFixed(1) + ' ' + peak.toFixed(1) + ', ' +
+            (x1 + 2 * (x2 - x1) / 3).toFixed(1) + ' ' + peak.toFixed(1) + ', ' +
+            x2.toFixed(1) + ' ' + yEnd.toFixed(1) + '"/>';
     }
 
     tupletBracket(from, to, actual, systemRect) {
