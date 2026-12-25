@@ -52,15 +52,22 @@
         return stemUp ? HEAD_RX - 1 : -(HEAD_RX - 1);
     }
 
+    // Скобки вокруг головки (notehead parentheses): две дуги по бокам
+    function parensMarkup() {
+        return '<path class="glyph-parens" d="M -14 -9 Q -18 0 -14 9" fill="none" stroke="#111111" stroke-width="1.6"/>' +
+            '<path class="glyph-parens" d="M 14 -9 Q 18 0 14 9" fill="none" stroke="#111111" stroke-width="1.6"/>';
+    }
+
     function headMarkup(hollow) {
         return '<ellipse class="glyph-head" cx="0" cy="0" rx="' + HEAD_RX + '" ry="' + HEAD_RY +
             '" transform="rotate(-20)" fill="' + (hollow ? '#ffffff' : '#111111') +
             '" stroke="#111111" stroke-width="1.5"/>';
     }
 
-    function stemMarkup(stemUp) {
+    function stemMarkup(stemUp, length) {
         var x = stemX(stemUp);
-        var y2 = stemUp ? -STEM_LENGTH : STEM_LENGTH;
+        var stemLength = Number(length) > 0 ? Number(length) : STEM_LENGTH;
+        var y2 = stemUp ? -stemLength : stemLength;
         return '<line class="glyph-stem" x1="' + x + '" y1="0" x2="' + x + '" y2="' + y2 +
             '" stroke="#111111" stroke-width="1.7" stroke-linecap="round"/>';
     }
@@ -148,13 +155,21 @@
 
         // Подсветка и зона клика - в полном размере, сам знак у форшлага мельче
         var decoration = haloMarkup() + hitMarkup();
-        var parts = [accidentalMarkup(options.accidental), headMarkup(isHollow(duration))];
+        var parts = [options.parentheses ? parensMarkup() : '',
+            accidentalMarkup(options.accidental), headMarkup(isHollow(duration))];
 
+        // Ноты в группе с рёбрами рисуются без флажков, а штиль тянется
+        // до линии ребра: длина приходит из раскладки (stemLength)
+        var beamed = !!options.beamed;
+        var stemLength = Number(options.stemLength) > 0
+            ? Number(options.stemLength) : STEM_LENGTH;
         if (duration !== 1) {
-            parts.push(stemMarkup(stemUp));
-            var count = flagCount(duration);
-            for (var i = 0; i < count; i++) {
-                parts.push(flagMarkup(stemUp, i));
+            parts.push(stemMarkup(stemUp, stemLength));
+            if (!beamed) {
+                var count = flagCount(duration);
+                for (var i = 0; i < count; i++) {
+                    parts.push(flagMarkup(stemUp, i));
+                }
             }
         }
         var dots = options.dotted === true ? 1 : Math.min(3, Math.max(0, Number(options.dotted) || 0));

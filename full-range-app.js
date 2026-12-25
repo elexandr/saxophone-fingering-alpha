@@ -1383,7 +1383,7 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             currentVariant: 1,
             duration: inherit ? (inherit.duration || 4) : 4,
             dotted: inherit ? Playback.dotCount(inherit.dotted) : 0,
-            stemUp: position.y > STAFF_MIDDLE_LINE_Y,
+            stemUp: this.stemUpFor(null, position.y),
             x: 0,
             y: position.y,
             hasBarLine: false, // Тактовая черта после ноты (ручной режим)
@@ -1531,10 +1531,84 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             stemUp: element.stemUp,
             accidental: element.accidental,
             grace: !!element.isGrace,
-            graceSlash: this.graceSlashFor(element)
+            graceSlash: this.graceSlashFor(element),
+            // Рёбра из MusicXML: флажки не рисуем, штиль тянется до ребра
+            beamed: this.isBeamed(element),
+            stemLength: element.beamStemLength || 0,
+            // Скобки вокруг головки из MusicXML (<notehead parentheses="yes">)
+            parentheses: !!element.noteheadParens
         });
     }
     
+    // Нота входит в замкнутую группу рёбер? Тогда флажок ей не нужен.
+    // Одиночные continue/end без начала (после удаления ноты) - не группа
+    isBeamed(element) {
+        if (!element || element.isGrace || !element.beams || !element.beams.length) return false;
+        const index = this.notes.indexOf(element);
+        if (index < 0) return false;
+        const primaryOf = note => (note.beams || []).filter(beam => beam.number === 1)[0] || null;
+        const primary = primaryOf(element);
+        if (!primary) return false;
+        if (primary.value === 'begin' || primary.value === 'continue') {
+            for (let i = index + 1; i < this.notes.length; i++) {
+                const next = primaryOf(this.notes[i]);
+                if (!next) return false;
+                if (next.value === 'continue') continue;
+                return next.value === 'end';
+            }
+            return false;
+        }
+        if (primary.value === 'end') {
+            for (let i = index - 1; i >= 0; i--) {
+                const previous = primaryOf(this.notes[i]);
+                if (!previous) return false;
+                if (previous.value === 'continue') continue;
+                return previous.value === 'begin';
+            }
+        }
+        return false;
+    }
+
+    // Пользователь сменил длительность - рёбра всей группы из файла
+    // к ней больше не относятся: снимаем их и вернём обычные флажки
+    clearBeamGroup(element) {
+        if (!element || !element.beams || !element.beams.length) return;
+        const index = this.notes.indexOf(element);
+        if (index < 0) {
+            delete element.beams;
+            return;
+        }
+        const primaryOf = note => (note.beams || []).filter(beam => beam.number === 1)[0] || null;
+        let first = index;
+        let last = index;
+        while (first > 0) {
+            const previous = primaryOf(this.notes[first - 1]);
+            if (!previous || (previous.value !== 'begin' && previous.value !== 'continue')) break;
+            first--;
+        }
+        while (last + 1 < this.notes.length) {
+            const next = primaryOf(this.notes[last + 1]);
+            if (!next || (next.value !== 'continue' && next.value !== 'end')) break;
+            last++;
+        }
+        for (let i = first; i <= last; i++) {
+            const note = this.notes[i];
+            delete note.beams;
+            delete note.beamStemLength;
+            delete note.beamRenderKey;
+            // Флажки возвращаются сразу, не дожидаясь слоя
+            if (note.element) this.refreshElement(note);
+        }
+    }
+
+    // Направление штиля: если файл задал <stem> - держим его,
+    // иначе по правилу: низкие вверх, высокие вниз
+    stemUpFor(element, y) {
+        if (element && element.stem === 'up') return true;
+        if (element && element.stem === 'down') return false;
+        return y > STAFF_MIDDLE_LINE_Y;
+    }
+
     // Нужна ли черта у форшлага: по файлу, всегда или никогда
     graceSlashFor(element) {
         if (!element || !element.isGrace) return false;
@@ -1670,6 +1744,8 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
         // Пользователь выбрал длительность сам: точное время из файла больше
         // не главнее, иначе нота играла бы по-старому
         delete element.beats;
+        // Рёбра из файла к новой длительности не относятся
+        this.clearBeamGroup(element);
         this.refreshElement(element);
         // Длительность влияет на границы тактов, поэтому черты пересчитываем
         if (!options.silent) {
@@ -2226,7 +2302,7 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             note.fingering = `${note.fingeringBase}_v${note.currentVariant}.jpg`;
         }
         note.y = newPosition.y;
-        note.stemUp = newPosition.y > STAFF_MIDDLE_LINE_Y;
+        note.stemUp = this.stemUpFor(note, newPosition.y);
         
         // Обновляем отображение
         note.element.style.top = newPosition.y + 'px';
@@ -2660,7 +2736,7 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             note.currentVariant = Math.min(note.currentVariant || 1, note.variants);
             note.fingering = note.fingeringBase ? `${note.fingeringBase}_v${note.currentVariant}.jpg` : null;
             note.y = position.y;
-            note.stemUp = position.y > STAFF_MIDDLE_LINE_Y;
+            note.stemUp = this.stemUpFor(note, position.y);
             note.element.style.top = position.y + 'px';
             note.element.setAttribute('data-stem', note.stemUp ? 'up' : 'down');
             note.element.setAttribute('data-position-id', info.positionId);
@@ -2804,6 +2880,141 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             const systemRect = system.getBoundingClientRect();
             const shapes = [];
             let openWedge = null;
+
+            // Рёбра: ноты с <beam> собираем в группы по главному ребру (номер 1).
+            // У нот в группе флажков нет (glyphMarkup), штили подгоняем под
+            // линию ребра, а наклон ребра - от первого штиля к последнему
+            const beamGroups = [];
+            let openBeam = null;
+            notes.forEach(note => {
+                const beams = note.beams || [];
+                const primary = beams.filter(beam => beam.number === 1)[0];
+                if (!primary) { openBeam = null; return; }
+                if (primary.value === 'begin') {
+                    if (openBeam) beamGroups.push(openBeam);
+                    openBeam = { notes: [note] };
+                } else if (primary.value === 'continue' && openBeam) {
+                    openBeam.notes.push(note);
+                } else if (primary.value === 'end' && openBeam) {
+                    openBeam.notes.push(note);
+                    beamGroups.push(openBeam);
+                    openBeam = null;
+                } else if (primary.value !== 'continue' && primary.value !== 'end') {
+                    openBeam = null;
+                }
+            });
+            if (openBeam && openBeam.notes.length >= 2) beamGroups.push(openBeam);
+
+            beamGroups.forEach(group => {
+                if (group.notes.length < 2) return;
+
+                // Одно направление штилей на группу: файл главнее, иначе
+                // смотрим на ноту, самую далёкую от середины стана
+                let fileDirection = null;
+                let farthest = null;
+                group.notes.forEach(note => {
+                    if (note.stem === 'up' || note.stem === 'down') fileDirection = note.stem;
+                    const distance = Math.abs(note.y - STAFF_MIDDLE_LINE_Y);
+                    if (!farthest || distance > farthest.distance) {
+                        farthest = {
+                            distance: distance,
+                            up: note.y > STAFF_MIDDLE_LINE_Y
+                        };
+                    }
+                });
+                const groupUp = fileDirection ? fileDirection === 'up' : farthest.up;
+                group.notes.forEach(note => {
+                    const wanted = (note.stem === 'up' || note.stem === 'down')
+                        ? note.stem === 'up' : groupUp;
+                    if (note.stemUp !== wanted) {
+                        note.stemUp = wanted;
+                        if (note.element) {
+                            note.element.setAttribute('data-stem', wanted ? 'up' : 'down');
+                        }
+                    }
+                });
+
+                const points = group.notes.map(note => {
+                    const box = this.noteBox(note, systemRect);
+                    const up = !!note.stemUp;
+                    return {
+                        note: note,
+                        x: box.center + (up ? 7 : -7),
+                        headY: box.headY,
+                        up: up,
+                        tip: box.headY + (up ? -44 : 44)
+                    };
+                });
+                const first = points[0];
+                const last = points[points.length - 1];
+                const beamAt = x => {
+                    if (Math.abs(last.x - first.x) < 0.01) return first.tip;
+                    const share = (x - first.x) / (last.x - first.x);
+                    return first.tip + (last.tip - first.tip) * share;
+                };
+
+                // Штили средних нот дотягиваем (или укорачиваем) до линии ребра
+                points.forEach(point => {
+                    const length = point.up
+                        ? point.headY - beamAt(point.x)
+                        : beamAt(point.x) - point.headY;
+                    const stemLength = Math.max(26, Math.min(90,
+                        Math.round(length * 10) / 10));
+                    const key = (point.up ? 'u' : 'd') + ':' + stemLength;
+                    if (point.note.beamRenderKey !== key) {
+                        point.note.beamStemLength = stemLength;
+                        point.note.beamRenderKey = key;
+                        this.refreshElement(point.note);
+                    }
+                });
+
+                const direction = first.up ? 1 : -1;
+                const drawBeam = (x1, x2, level) => {
+                    if (Math.abs(x2 - x1) < 0.5) return;
+                    const offset = (level - 1) * 7 * direction;
+                    const y1 = beamAt(x1) + offset;
+                    const y2 = beamAt(x2) + offset;
+                    shapes.push('<line class="beam beam-level-' + level + '" x1="' + x1.toFixed(1) +
+                        '" y1="' + y1.toFixed(1) + '" x2="' + x2.toFixed(1) + '" y2="' + y2.toFixed(1) +
+                        '" stroke="#111111" stroke-width="4.6" stroke-linecap="butt"/>');
+                };
+
+                drawBeam(first.x, last.x, 1);
+
+                let maxLevel = 1;
+                group.notes.forEach(note => {
+                    (note.beams || []).forEach(beam => {
+                        if (beam.number > maxLevel) maxLevel = beam.number;
+                    });
+                });
+                for (let level = 2; level <= maxLevel; level++) {
+                    let run = null;
+                    const flush = () => {
+                        if (run && run.length >= 2) {
+                            drawBeam(points[run[0]].x, points[run[run.length - 1]].x, level);
+                        }
+                        run = null;
+                    };
+                    group.notes.forEach((note, index) => {
+                        const beam = (note.beams || []).filter(item => item.number === level)[0];
+                        if (!beam) { flush(); return; }
+                        if (beam.value === 'begin') {
+                            flush();
+                            run = [index];
+                        } else if (beam.value === 'continue') {
+                            if (run) run.push(index);
+                        } else if (beam.value === 'end') {
+                            if (run) { run.push(index); flush(); }
+                        } else if (beam.value === 'forward hook' || beam.value === 'backward hook') {
+                            // Крючок: короткий отрезок от штиля
+                            const forward = beam.value === 'forward hook';
+                            const stub = 13;
+                            drawBeam(points[index].x, points[index].x + (forward ? stub : -stub), level);
+                        }
+                    });
+                    flush();
+                }
+            });
 
             // Связующие лиги: между соседними нотами одной высоты
             notes.forEach((note, index) => {
@@ -2953,6 +3164,9 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
                     marks.push(this.glissShape(openGliss, box));
                     openGliss = null;
                 }
+                if (this.isStyledBar(element) && !this.isRepeatBar(element)) {
+                    marks.push(this.barStyleShape(element, element.barStyle));
+                }
             });
             if (openWedge) {
                 marks.push(this.wedgeShape(openWedge.start,
@@ -3052,6 +3266,41 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
     }
 
     // --- знаки «как играть» ---
+
+    // Вид тактовой черты, который приложение рисует само (не обычной чертой)
+    isStyledBar(element) {
+        return !!element && ['light-heavy', 'heavy-heavy', 'light-light', 'heavy-light']
+            .indexOf(element.barStyle) >= 0;
+    }
+
+    // Черта репризы: её уже рисует знак репризы, второй раз не надо
+    isRepeatBar(element) {
+        if (!element) return false;
+        // Любой знак репризы сам рисует свою черту
+        return !!(element.repeatEnd || element.repeatStart);
+    }
+
+    // Финальная (тонкая-толстая), двойная и обратная двойная тактовые черты
+    barStyleShape(element, style) {
+        const rightEdge = element.barStyleSide === 'left'
+            ? element.x - this.slotWidth() / 2
+            : element.x + this.slotWidth() / 2;
+        const top = STAFF_MAIN_TOP;
+        const height = STAFF_MAIN_BOTTOM - STAFF_MAIN_TOP;
+        const line = (x, width) => '<line class="bar-style ' + style + '" x1="' + x.toFixed(1) +
+            '" y1="' + top + '" x2="' + x.toFixed(1) + '" y2="' + (top + height) +
+            '" stroke="#111111" stroke-width="' + width + '"/>';
+        if (style === 'light-heavy' || style === 'heavy-heavy') {
+            return line(rightEdge - 5, 1) + line(rightEdge, 4);
+        }
+        if (style === 'light-light') {
+            return line(rightEdge - 5, 1) + line(rightEdge - 1, 1);
+        }
+        if (style === 'heavy-light') {
+            return line(rightEdge - 5, 4) + line(rightEdge - 1, 1);
+        }
+        return '';
+    }
 
     escapeMarkup(text) {
         return String(text === null || text === undefined ? '' : text)
@@ -3405,7 +3654,7 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
                 note.fingering = `${note.fingeringBase}_v${note.currentVariant}.jpg`;
             }
             note.y = newPosition.y;
-            note.stemUp = newPosition.y > STAFF_MIDDLE_LINE_Y;
+            note.stemUp = this.stemUpFor(note, newPosition.y);
             
             // Обновляем отображение
             note.element.style.top = newPosition.y + 'px';
@@ -4316,7 +4565,8 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             
             if (mark === 'repeat-end') {
                 this.notationMarks.push(this.createRepeatSign(element, 'end', rightEdge, height));
-            } else if (mark === 'barline' && !repeatStarts.has(Math.round(rightEdge))) {
+            } else if (mark === 'barline' && !repeatStarts.has(Math.round(rightEdge)) &&
+                !this.isStyledBar(element)) {
                 this.notationMarks.push(this.createBarLine(element, rightEdge));
             }
 
@@ -4837,7 +5087,7 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             element.accidental = this.accidentalOf(info.displayName);
             element.positionId = info.positionId;
             element.y = position.y;
-            element.stemUp = position.y > STAFF_MIDDLE_LINE_Y;
+            element.stemUp = this.stemUpFor(element, position.y);
             element.fingering = info.fingering;
             element.fingeringBase = info.fingering ? info.fingering.replace(/_v\d+\.jpg$/, '') : null;
             element.hasFingering = info.hasFingering;
@@ -4895,7 +5145,7 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             element.accidental = this.accidentalOf(info.displayName);
             element.positionId = info.positionId;
             element.y = position.y;
-            element.stemUp = position.y > STAFF_MIDDLE_LINE_Y;
+            element.stemUp = this.stemUpFor(element, position.y);
             element.fingering = info.fingering;
             element.fingeringBase = info.fingering
                 ? info.fingering.replace(/_v\d+\.jpg$/, '') : null;
@@ -4996,6 +5246,9 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
                 fine: !!note.fine,
                 keyFifths: typeof note.keyFifths === 'number' ? note.keyFifths : null,
                 octaveShift: note.octaveShift || null,
+                barStyle: note.barStyle || null,
+                barStyleSide: note.barStyleSide || null,
+                noteheadParens: !!note.noteheadParens,
                 // Размер, который пишется в начале этого такта
                 metre: note.metre || null
             })),
@@ -5131,8 +5384,6 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
                     element.fingering = `${element.fingeringBase}_v${element.currentVariant}.jpg`;
                 }
             }
-            this.refreshElement(element);
-            
             element.hasBarLine = !!item.hasBarLine;
             element.repeatStart = !!item.repeatStart;
             element.repeatEnd = !!item.repeatEnd;
@@ -5166,8 +5417,18 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             element.fine = !!item.fine;
             element.keyFifths = typeof item.keyFifths === 'number' ? item.keyFifths : null;
             element.octaveShift = item.octaveShift || null;
+            element.barStyle = item.barStyle || null;
+            element.barStyleSide = item.barStyleSide || null;
+            element.noteheadParens = !!item.noteheadParens;
             // Размер над тактом: старый формат его не знал
             element.metre = item.metre || null;
+
+            // Штиль и рёбра: пересчитываем, когда все поля уже на месте
+            element.stemUp = this.stemUpFor(element, element.y);
+            if (element.element) {
+                element.element.setAttribute('data-stem', element.stemUp ? 'up' : 'down');
+                this.refreshElement(element);
+            }
         });
         
         this.applySettings(data && data.settings);
@@ -7454,6 +7715,19 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             if (item.fine) element.fine = true;
             if (typeof item.keyFifths === 'number') element.keyFifths = item.keyFifths;
             if (item.octaveShift) element.octaveShift = item.octaveShift;
+            if (item.barStyle) {
+                element.barStyle = item.barStyle;
+                element.barStyleSide = item.barStyleSide || 'right';
+            }
+            if (item.noteheadParens) element.noteheadParens = true;
+
+            // Штиль из файла (<stem>) и рёбра: перерисовываем знак,
+            // когда все поля уже скопированы
+            element.stemUp = this.stemUpFor(element, element.y);
+            if (element.element) {
+                element.element.setAttribute('data-stem', element.stemUp ? 'up' : 'down');
+                this.refreshElement(element);
+            }
         });
 
         // Размер меняется по ходу пьесы: черты пришли из файла, стан рисует

@@ -294,6 +294,10 @@
             notes.push(indent + '    </time-modification>');
         }
 
+        if (!element.isRest && element.noteheadParens) {
+            notes.push(indent + '    <notehead parentheses="yes">normal</notehead>');
+        }
+
         if (!element.isRest) {
             notes.push(indent + '    <stem>' + (element.stemUp ? 'up' : 'down') + '</stem>');
         }
@@ -736,6 +740,13 @@
                     currentOctaveShift = shiftValue;
                 }
 
+                // Левая черта (начало репризы и т.п.) пишется до ноты
+                if (element.barStyle && element.barStyleSide === 'left') {
+                    out.push('            <barline location="left">');
+                    out.push('                <bar-style>' + element.barStyle + '</bar-style>');
+                    out.push('            </barline>');
+                }
+
                 directionsBefore(element).forEach(function (line) { out.push(line); });
 
                 var lines = noteXml(element, {
@@ -749,6 +760,13 @@
                 lines.forEach(function (line) { out.push(line); });
 
                 directionsAfter(element).forEach(function (line) { out.push(line); });
+
+                // Вид тактовой черты (финальная, двойная и т.п.)
+                if (element.barStyle && element.barStyleSide !== 'left') {
+                    out.push('            <barline location="right">');
+                    out.push('                <bar-style>' + element.barStyle + '</bar-style>');
+                    out.push('            </barline>');
+                }
             });
 
             if (measure.some(function (element) { return element.voltaStop; })) {
@@ -1171,6 +1189,11 @@
             if (item.voltaStop) element.voltaStop = true;
             if (item.repeatStart) element.repeatStart = true;
             if (item.repeatEnd) element.repeatEnd = true;
+            if (item.barStyle) {
+                element.barStyle = item.barStyle;
+                element.barStyleSide = item.barStyleSide || 'right';
+            }
+            if (item.noteheadParens) element.noteheadParens = true;
 
             // Слой «как играть»: артикуляции, фермата, орнаменты, дыхание,
             // динамика, вилки, слова и переходы
@@ -1484,6 +1507,7 @@
         var octaveShift = 0;
         var pendingVolta = null;   // номер концовки, объявленной перед нотами
         var pendingRepeat = false; // реприза, объявленная перед нотами
+        var pendingBarStyle = null; // вид тактовой черты слева от нот
 
         // Указания «как играть»: динамика, вилки, слова, метки segno/coda.
         // Стоят перед нотой - копим и отдаём следующей ноте. Переходы
@@ -1637,6 +1661,22 @@
                         if (lastRepeat) lastRepeat.repeatEnd = true;
                     }
                     if (/<repeat[^>]*direction=[\x22\x27]forward[\x22\x27]/.test(inner)) pendingRepeat = true;
+                    // Вид тактовой черты: финальная (light-heavy), двойная и т.п.
+                    var barStyleMatch = /<bar-style>([a-z-]+)<\/bar-style>/.exec(inner);
+                    if (barStyleMatch && barStyleMatch[1] !== 'regular' && barStyleMatch[1] !== 'none') {
+                        var barlineAttrs = /<barline([^>]*)>/.exec(inner);
+                        var barLocation = barlineAttrs ? attributeOf(' ' + barlineAttrs[1] + ' ', 'location') : '';
+                        if (barLocation === 'left') {
+                            pendingBarStyle = barStyleMatch[1];
+                        } else {
+                            var lastBar = inMeasure.length ? inMeasure[inMeasure.length - 1]
+                                : (items.length ? items[items.length - 1] : null);
+                            if (lastBar) {
+                                lastBar.barStyle = barStyleMatch[1];
+                                lastBar.barStyleSide = 'right';
+                            }
+                        }
+                    }
                     return;
                 }
 
@@ -1752,11 +1792,14 @@
                     slurEnd: /<slur[^>]*type=[\x22\x27]stop[\x22\x27]/.test(inner),
                     voltaStart: pendingVolta,
                     repeatStart: pendingRepeat,
+                    barStyle: pendingBarStyle,
+                    barStyleSide: pendingBarStyle ? 'left' : null,
                     // Вариант аппликатуры из расширения приложения
                     variant: (/sax-fingering-variant=(\d+)/.exec(inner) || [0, 1])[1]
                 };
                 pendingVolta = null;
                 pendingRepeat = false;
+                pendingBarStyle = null;
 
                 // Знаки у самой ноты: артикуляции, фермата, орнаменты,
                 // дыхание, глиссандо, штиль и рёбра
@@ -1773,6 +1816,7 @@
                     if (articulations.length) item.articulations = articulations;
                 }
                 if (/<fermata\b/.test(inner)) item.fermata = true;
+                if (/<notehead[^>]*parentheses=[\x22\x27]yes[\x22\x27]/.test(inner)) item.noteheadParens = true;
                 var ornamentBlock = /<ornaments>([\s\S]*?)<\/ornaments>/.exec(inner);
                 if (ornamentBlock) {
                     var ornaments = [];

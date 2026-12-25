@@ -238,9 +238,14 @@
         var list = elements || [];
         var levels = [];
         var currentLevel = 1;
+        // Тональность по ходу: по ней считаются соседи для орнаментов
+        var currentKey = 0;
+        var keys = [];
 
         for (var i = 0; i < list.length; i++) {
             var element = list[i];
+            if (typeof element.keyFifths === 'number') currentKey = element.keyFifths;
+            keys[i] = currentKey;
             var info = dynamicInfo(element.dynamics);
             if (info.apply) {
                 currentLevel = DYNAMIC_LEVELS[info.apply];
@@ -296,10 +301,85 @@
             plan.push({
                 level: Math.max(0.05, Math.min(1.5, levels[e] || 1)),
                 length: length,
-                fermata: !!item.fermata
+                fermata: !!item.fermata,
+                keyFifths: keys[e] || 0
             });
         }
         return plan;
+    }
+
+    // Соседняя ступень с учётом ключа: C5 вверх -> D5, B4 вверх с 2 диезами ->
+    // C#5. steps: 1 - вверх, -1 - вниз
+    function diatonicNeighbor(name, steps, keyFifths) {
+        var match = NOTE_RE.exec(String(name || ''));
+        if (!match) return name;
+        var letters = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
+        var letterIndex = letters.indexOf(match[1].toUpperCase());
+        if (letterIndex < 0) return name;
+        var octave = parseInt(match[3], 10);
+        var targetIndex = letterIndex + steps;
+        if (targetIndex >= 7) { targetIndex -= 7; octave += 1; }
+        if (targetIndex < 0) { targetIndex += 7; octave -= 1; }
+        var targetLetter = letters[targetIndex];
+        var fifths = Number(keyFifths) || 0;
+        var alter = 0;
+        if (fifths > 0) {
+            var sharpOrder = ['F', 'C', 'G', 'D', 'A', 'E', 'B'];
+            if (sharpOrder.indexOf(targetLetter) < fifths) alter = 1;
+        } else if (fifths < 0) {
+            var flatOrder = ['B', 'E', 'A', 'D', 'G', 'C', 'F'];
+            if (flatOrder.indexOf(targetLetter) < -fifths) alter = -1;
+        }
+        return targetLetter + (alter > 0 ? '#' : alter < 0 ? 'b' : '') + octave;
+    }
+
+    // Орнамент разворачиваем в короткие ноты: трель - чередование с верхним
+    // соседом, мордент - основная-верх-основная, группетто - сверху-основная-
+    // снизу-основная. Возвращает [{ noteName, start, duration }] или null
+    function ornamentSegments(element, seconds, keyFifths) {
+        if (!element || element.isRest || !element.noteName || !(seconds > 0)) return null;
+        var ornaments = element.ornaments || [];
+        if (!ornaments.length) return null;
+        var kind = ornaments[0];
+        if (kind !== 'trill-mark' && kind !== 'mordent' && kind !== 'inverted-mordent' &&
+            kind !== 'turn' && kind !== 'inverted-turn') return null;
+        var upper = diatonicNeighbor(element.noteName, 1, keyFifths);
+        var lower = diatonicNeighbor(element.noteName, -1, keyFifths);
+        var segments = [];
+
+        if (kind === 'trill-mark') {
+            // Слишком короткая нота - трель не услышать, играем как написано
+            if (seconds < 0.18) return null;
+            var count = Math.max(3, Math.min(24, Math.floor(seconds / 0.09)));
+            if (count % 2 === 0) count += 1; // нечётное число: конец на основной
+            var each = seconds / count;
+            for (var i = 0; i < count; i++) {
+                segments.push({
+                    noteName: i % 2 ? upper : element.noteName,
+                    start: i * each,
+                    duration: each * 0.95
+                });
+            }
+            return segments;
+        }
+
+        // Мордент и группетто: быстрая фигура в начале, дальше тянется основная
+        var roles;
+        if (kind === 'mordent') roles = ['main', 'upper', 'main'];
+        else if (kind === 'inverted-mordent') roles = ['main', 'lower', 'main'];
+        else roles = ['upper', 'main', 'lower', 'main'];
+        var quick = Math.min(seconds * 0.6, 0.36);
+        if (quick < 0.1) return null;
+        var piece = quick / roles.length;
+        roles.forEach(function (role, index) {
+            var noteName = role === 'upper' ? upper : (role === 'lower' ? lower : element.noteName);
+            segments.push({
+                noteName: noteName,
+                start: index * piece,
+                duration: index === roles.length - 1 ? seconds - index * piece : piece * 0.95
+            });
+        });
+        return segments;
     }
 
     // Позиция в порядке воспроизведения первой ноты с меткой segno/coda
@@ -896,7 +976,8 @@
                 skip: false,
                 head: null,
                 lengthFactor: performance[index] ? performance[index].length : 1,
-                level: performance[index] ? performance[index].level : 1
+                level: performance[index] ? performance[index].level : 1,
+                keyFifths: performance[index] ? (performance[index].keyFifths || 0) : 0
             };
         });
 
@@ -1077,7 +1158,8 @@
                 joined: slurJoined[index] || (slurJoined[index - 1] && !element.slurEnd && index > 0),
                 // Артикуляция/дыхание сокращают звук, динамика меняет громкость
                 lengthFactor: item.lengthFactor === undefined ? 1 : item.lengthFactor,
-                level: item.level === undefined ? 1 : item.level
+                level: item.level === undefined ? 1 : item.level,
+                keyFifths: item.keyFifths || 0
             });
             // Время идёт по исходным длительностям: лига меняет звук, не такт
             beatCursor += beatsOf(element);
@@ -1125,8 +1207,23 @@
                         continue;
                     }
 
-                    self.scheduleNote(frequency, step.startAt,
-                        step.seconds * (step.joined ? 1 : 0.92) * (step.lengthFactor || 1),
+                    // Орнамент: трель, мордент, группетто - разворачиваем
+                    // в короткие ноты; длительность и такт не меняются
+                    var noteSeconds = step.seconds * (step.joined ? 1 : 0.92) *
+                        (step.lengthFactor || 1);
+                    var ornament = step.joined ? null
+                        : ornamentSegments(step.element, noteSeconds, step.keyFifths);
+                    if (ornament) {
+                        ornament.forEach(function (part) {
+                            var partFrequency = noteToFrequency(part.noteName, self.transpose);
+                            if (!partFrequency) return;
+                            self.scheduleNote(partFrequency, step.startAt + part.start,
+                                Math.max(0.05, part.duration), self.melodyBus, step.level);
+                        });
+                        continue;
+                    }
+
+                    self.scheduleNote(frequency, step.startAt, noteSeconds,
                         self.melodyBus, step.level);
                 }
 
@@ -1347,6 +1444,8 @@
         computeVoltaRanges: computeVoltaRanges,
         performancePlan: performancePlan,
         applyNavigation: applyNavigation,
+        diatonicNeighbor: diatonicNeighbor,
+        ornamentSegments: ornamentSegments,
         buildPlaybackOrder: buildPlaybackOrder,
         buildSequence: buildSequence,
         audioSupported: audioSupported,
