@@ -4499,22 +4499,48 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
     // Какие элементы закрываются тактовой чертой. В автоматическом режиме черта
     // встаёт после элемента, на котором сумма длительностей доходит до границы
     // такта или переходит её. Знак конца репризы сам является тактовой чертой.
+    // Затакт из файла: первая тактовая черта файла стоит раньше полного
+    // такта, и следующая отстоит ровно на такт. Только тогда это затакт,
+    // а не просто недописанный один такт. У ручных мелодий флагов файла нет
+    pickupBeats() {
+        const measure = this.measureBeats();
+        let scanned = 0;
+        let firstEnd = null;
+        let secondEnd = null;
+        for (let i = 0; i < this.notes.length; i++) {
+            scanned += this.elementBeats(this.notes[i]);
+            if (!this.notes[i].hasBarLine) continue;
+            if (firstEnd === null) firstEnd = scanned;
+            else if (secondEnd === null) { secondEnd = scanned; break; }
+        }
+        if (firstEnd === null || secondEnd === null) return 0;
+        if (!(firstEnd > 0) || firstEnd >= measure - 0.01) return 0;
+        if (Math.abs((secondEnd - firstEnd) - measure) > 0.01) return 0;
+        return firstEnd;
+    }
+
     computeBarLines() {
         const marks = new Map(); // id элемента -> 'barline' | 'repeat-end'
         const measure = this.measureBeats();
         let total = 0;
         
         if (this.barLineMode === 'auto') {
-            let nextBoundary = measure;
-            
+            // Затакт: отсчёт тактов начинаем с первой черты файла, иначе
+            // весь ритм съезжает на длину затакта. Если затакта нет -
+            // как раньше, границы кратны размеру
+            const pickup = this.pickupBeats();
+            let nextBoundary = pickup > 0 ? pickup : measure;
+
             this.notes.forEach(element => {
                 const start = total;
                 total += this.elementBeats(element);
-                
-                // Граница такта попала внутрь длительности ноты
-                element.crossesBoundary = Math.floor((total - 1e-6) / measure) >
-                    Math.floor((start + 1e-6) / measure);
-                
+
+                // Граница такта попала внутрь длительности ноты.
+                // Отсчёт от конца затакта: сам затакт - не полный такт
+                element.crossesBoundary =
+                    Math.floor((total - pickup - 1e-6) / measure) >
+                    Math.floor((start - pickup + 1e-6) / measure);
+
                 if (total >= nextBoundary - 1e-6) {
                     marks.set(element.id, 'barline');
                     while (nextBoundary <= total + 1e-6) {
@@ -4522,9 +4548,11 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
                     }
                 }
             });
-            
-            const complete = Math.floor((total + 1e-6) / measure);
-            const tailStart = complete * measure;
+
+            // Такты считаем после затакта: сам затакт тактом не считаем
+            const body = total - pickup;
+            const complete = Math.floor((body + 1e-6) / measure);
+            const tailStart = pickup + complete * measure;
             const hasTail = total - tailStart > 1e-6;
 
             // Пустой такт в конце не считаем: если последняя нота просто
@@ -4631,8 +4659,10 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
     renderMeasureNumbers(marks) {
         const slot = this.slotWidth();
         const measure = this.measureBeats();
+        // Затакт не нумеруем: номер «1» ставится на первый полный такт
+        const pickup = this.barLineMode === 'auto' ? this.pickupBeats() : 0;
         let beat = 0;
-        let nextNumber = 0;
+        let nextNumber = pickup > 0 ? pickup : 0;
         let number = 0;
 
         this.notes.forEach(element => {
