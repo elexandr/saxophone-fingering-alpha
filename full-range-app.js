@@ -4409,6 +4409,40 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             };
         }
 
+        // Написание, которого нет в таблице: E#5, B#4, Fb5, Gb6... Позицию
+        // берём по той же букве и октаве (E#5 звучит как F5, но стоит на
+        // линии ми), а если такой позиции нет (Gb6 выше F6) - по звучащей
+        // ноте. Раньше такие ноты падали на запасную позицию 1 (C2, самый низ),
+        // поэтому E#5 из «Краковяка» оказывался под всеми линейками
+        const single = /^([A-G])(#|b)?(-?\d+)$/.exec(String(noteName || ''));
+        if (single) {
+            const letters = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+            const octave = Number(single[3]);
+            const alter = single[2] === '#' ? 1 : (single[2] === 'b' ? -1 : 0);
+            const sameLine = noteMap[single[1] + (single[2] || '') + octave] ||
+                noteMap[single[1] + octave] || null;
+            if (sameLine) {
+                return {
+                    positionId: sameLine.positionId,
+                    displayName: noteName,
+                    hasFingering: false,
+                    fingering: null,
+                    variants: 1
+                };
+            }
+            const midi = (octave + 1) * 12 + letters[single[1]] + alter;
+            const sharpNames = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+            const soundName = sharpNames[((midi % 12) + 12) % 12] + (Math.floor(midi / 12) - 1);
+            const sound = noteMap[soundName] || null;
+            return {
+                positionId: sound ? sound.positionId : 1,
+                displayName: noteName,
+                hasFingering: false,
+                fingering: null,
+                variants: 1
+            };
+        }
+
         return { positionId: 1, displayName: noteName, hasFingering: false, fingering: null, variants: 1 };
     }
     
