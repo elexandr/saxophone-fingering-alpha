@@ -726,7 +726,7 @@
                         var shiftSize = Math.abs(shiftValue) >= 24 ? '15' : '8';
                         out.push('            <direction>');
                         out.push('                <direction-type><octave-shift type="' +
-                            (shiftValue > 0 ? 'up' : 'down') + '" size="' + shiftSize + '"/></direction-type>');
+                            (shiftValue > 0 ? 'down' : 'up') + '" size="' + shiftSize + '"/></direction-type>');
                         out.push('            </direction>');
                     } else {
                         out.push('            <direction>');
@@ -1644,8 +1644,11 @@
                         var shiftType = attributeOf(' ' + shiftTag[0], 'type');
                         var size = Number(attributeOf(' ' + shiftTag[0], 'size')) || 8;
                         var steps = size === 15 ? 24 : (size === 22 ? 36 : 12);
-                        if (shiftType === 'up') octaveShift = steps;
-                        else if (shiftType === 'down') octaveShift = -steps;
+                        // По спецификации type="down" - это 8va (ноты напечатаны
+                        // выше, чем звучат), type="up" - 8vb. Положительный сдвиг
+                        // у нас значит "линия над станом" (8va)
+                        if (shiftType === 'down') octaveShift = steps;
+                        else if (shiftType === 'up') octaveShift = -steps;
                         else if (shiftType === 'stop') octaveShift = 0;
                         // continue значит знак тянется на следующую строку: оставляем
                     }
