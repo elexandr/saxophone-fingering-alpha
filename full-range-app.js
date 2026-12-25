@@ -2915,6 +2915,7 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
                         marks.push(this.ornamentShape(name, x, top - 32 - order * 14));
                     });
                 }
+                if (element.scoop) marks.push(this.scoopShape(box));
                 if (element.fermata) marks.push(this.fermataShape(x, top - 22));
                 if (element.breathMark) {
                     marks.push('<text class="breath-mark" x="' + x.toFixed(1) + '" y="' + (top - 30).toFixed(1) +
@@ -3085,8 +3086,9 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
                 '" fill="none" stroke="#111" stroke-width="2"/>';
         }
         if (name === 'strong-accent') {
-            return '<path class="articulation strong-accent" d="M ' + (x - 6).toFixed(1) + ' ' + (y - 5).toFixed(1) +
-                ' L ' + cx + ' ' + (y + 5).toFixed(1) + ' L ' + (x + 6).toFixed(1) + ' ' + (y - 5).toFixed(1) +
+            // Маркато: вершина сверху (^); раньше рисовалось V
+            return '<path class="articulation strong-accent" d="M ' + (x - 6).toFixed(1) + ' ' + (y + 5).toFixed(1) +
+                ' L ' + cx + ' ' + (y - 5).toFixed(1) + ' L ' + (x + 6).toFixed(1) + ' ' + (y + 5).toFixed(1) +
                 '" fill="none" stroke="#111" stroke-width="2"/>';
         }
         return '';
@@ -3121,6 +3123,15 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
                 '" fill="none" stroke="#111" stroke-width="1.6"/>';
         }
         return '';
+    }
+
+    // Scoop: короткий въезд в ноту снизу-слева
+    scoopShape(box) {
+        const x = box.center;
+        const y = box.headY;
+        return '<path class="scoop" d="M ' + (x - 26).toFixed(1) + ' ' + (y + 14).toFixed(1) +
+            ' Q ' + (x - 18).toFixed(1) + ' ' + (y + 2).toFixed(1) + ', ' + (x - 8).toFixed(1) + ' ' + (y + 6).toFixed(1) +
+            '" fill="none" stroke="#111" stroke-width="1.8" stroke-linecap="round"/>';
     }
 
     // Фермата: дуга с точкой
