@@ -1011,14 +1011,17 @@
     // Нумерация октав та же, поэтому имена сходятся при чтении обратно.
     function nameToMidi(name) {
         var text = String(name === null || name === undefined ? '' : name).trim();
-        var match = /^([A-Ga-g])([#b]?)(-?\d+)$/.exec(text);
+        var match = /^([A-Ga-g])(#{1,3}|b{1,3})?(-?\d+)$/.exec(text);
         if (!match) return null;
         
         var letters = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
         var base = letters[match[1].toUpperCase()];
         if (base === undefined) return null;
         
-        var shift = match[2] === '#' ? 1 : (match[2] === 'b' ? -1 : 0);
+        var shift = 0;
+        if (match[2]) {
+            shift = match[2].charAt(0) === '#' ? match[2].length : -match[2].length;
+        }
         return (parseInt(match[3], 10) + 1) * 12 + base + shift;
     }
     

@@ -66,15 +66,25 @@
     }
 
     // Имя ноты в вид лада: 'C#4' -> { step: 'C', alter: 1, octave: 4 }
+    // Имя ноты в вид лада: C#4 -> alter 1, F##4 -> alter 2, Bbb4 -> alter -2
     function pitchOf(name) {
-        var match = /^([A-G])(#|b)?(-?\d+)$/.exec(String(name || ''));
+        var match = /^([A-G])(#{1,3}|b{1,3})?(-?\d+)$/.exec(String(name || ''));
         if (!match) return null;
 
         var alter = 0;
-        if (match[2] === '#') alter = 1;
-        if (match[2] === 'b') alter = -1;
+        if (match[2]) {
+            alter = match[2].charAt(0) === '#' ? match[2].length : -match[2].length;
+        }
 
         return { step: match[1], alter: alter, octave: Number(match[3]) };
+    }
+
+    // Обратно: alter 2 -> ##, alter -2 -> bb
+    function accidentalText(alter) {
+        var value = Number(alter) || 0;
+        if (value > 0) return new Array(value + 1).join('#');
+        if (value < 0) return new Array(-value + 1).join('b');
+        return '';
     }
 
     // Высота в полутонах от C0: нужна, чтобы выбрать верхнюю ноту аккорда
@@ -293,6 +303,24 @@
         if (options.tieStop) notations.push('            <tied type="stop"/>');
         if (options.slurOpen) notations.push('            <slur type="start" number="' + options.slurOpen + '"/>');
         if (options.slurClose) notations.push('            <slur type="stop" number="' + options.slurClose + '"/>');
+
+        // Артикуляции, дыхание и scoop: одной группой <articulations>
+        var articulationNames = (element.articulations || []).slice();
+        if (element.breathMark) articulationNames.push('breath-mark');
+        if (element.scoop) articulationNames.push('scoop');
+        if (articulationNames.length) {
+            notations.push('            <articulations>' + articulationNames.map(function (name) {
+                return '<' + name + '/>';
+            }).join('') + '</articulations>');
+        }
+        if (element.fermata) notations.push('            <fermata/>');
+        if (element.ornaments && element.ornaments.length) {
+            notations.push('            <ornaments>' + element.ornaments.map(function (name) {
+                return '<' + name + '/>';
+            }).join('') + '</ornaments>');
+        }
+        if (element.glissStart) notations.push('            <glissando type="start"/>');
+        if (element.glissStop) notations.push('            <glissando type="stop"/>');
         if (options.tuplet === 'start') notations.push('            <tuplet type="start" bracket="yes"/>');
         if (options.tuplet === 'stop') notations.push('            <tuplet type="stop"/>');
         if (options.tuplet === 'start-stop') {
@@ -572,6 +600,82 @@
         out.push('    <part id="P1">');
 
         var elementIndex = 0;
+        var currentOctaveShift = 0;
+
+        // Направление: динамика, вилка, слова, метка segno/coda и переход
+        function directionXml(placement, types, soundAttrs) {
+            var lines = [];
+            lines.push('            <direction' + (placement ? ' placement="' + placement + '"' : '') + '>');
+            types.forEach(function (inner) {
+                lines.push('                <direction-type>' + inner + '</direction-type>');
+            });
+            if (soundAttrs) lines.push('                <sound ' + soundAttrs + '/>');
+            lines.push('            </direction>');
+            return lines;
+        }
+
+        function isNavTrigger(element) {
+            return !!(element.dacapo || element.dalsegno || element.tocoda || element.fine);
+        }
+
+        // Указания перед нотой: динамика, вилка, слова, метки
+        function directionsBefore(element) {
+            var lines = [];
+            if (element.dynamics) {
+                var dyn = String(element.dynamics);
+                if (dyn.indexOf('other:') === 0) {
+                    lines = lines.concat(directionXml('', ['<dynamics><other-dynamics>' +
+                        escapeText(dyn.slice(6)) + '</other-dynamics></dynamics>']));
+                } else {
+                    lines = lines.concat(directionXml('', ['<dynamics><' + dyn + '/></dynamics>']));
+                }
+            }
+            if (element.wedgeStart) {
+                lines = lines.concat(directionXml('', ['<wedge type="' + element.wedgeStart + '"/>']));
+            }
+            if (element.wedgeStop) {
+                lines = lines.concat(directionXml('', ['<wedge type="stop"/>']));
+            }
+            if (element.segnoMark) {
+                lines = lines.concat(directionXml('', ['<segno/>'],
+                    'segno="' + escapeText(element.segnoMark) + '"'));
+            } else if (element.segnoSign) {
+                lines = lines.concat(directionXml('', ['<segno/>']));
+            }
+            if (element.codaMark) {
+                lines = lines.concat(directionXml('', ['<coda/>'],
+                    'coda="' + escapeText(element.codaMark) + '"'));
+            } else if (element.codaSign) {
+                lines = lines.concat(directionXml('', ['<coda/>']));
+            }
+            // Слова: у обычных указаний - перед нотой; у переходов - после неё
+            if (!isNavTrigger(element)) {
+                (element.words || []).forEach(function (word) {
+                    lines = lines.concat(directionXml(word.placement || 'above',
+                        ['<words>' + escapeText(word.text) + '</words>']));
+                });
+            }
+            return lines;
+        }
+
+        // Переходы после ноты: D.C., D.S., To Coda, Fine и их слова
+        function directionsAfter(element) {
+            if (!isNavTrigger(element)) return [];
+            var attrs = [];
+            var types = [];
+            if (element.dacapo) attrs.push('dacapo="yes"');
+            if (element.dalsegno) attrs.push('dalsegno="' + escapeText(element.dalsegno) + '"');
+            if (element.tocoda) attrs.push('tocoda="' + escapeText(element.tocoda) + '"');
+            if (element.fine) attrs.push('fine="yes"');
+            (element.words || []).forEach(function (word) {
+                types.push('<words>' + escapeText(word.text) + '</words>');
+            });
+            if (element.segnoSign) types.push('<segno/>');
+            if (element.codaSign) types.push('<coda/>');
+            if (!types.length) types.push('<words></words>');
+            return directionXml('', types, attrs.join(' '));
+        }
+
         measures.forEach(function (measure, measureIndex) {
             out.push('        <measure number="' + (measureIndex + 1) + '">');
 
@@ -582,20 +686,6 @@
                     settings.saxShift, settings.keyFifths)
                     .forEach(function (line) { out.push(line); });
                 tempoXml(options.tempo).forEach(function (line) { out.push(line); });
-            } else {
-                // Смена размера: пишем <time>, иначе такты в файле разъедутся
-                var changeMetre = measure[0] && measure[0].metre;
-                if (changeMetre) {
-                    var metreParts = String(changeMetre).split('/');
-                    out.push('            <attributes>');
-                    out.push('                <time>');
-                    out.push('                    <beats>' +
-                        (Number(metreParts[0]) || 4) + '</beats>');
-                    out.push('                    <beat-type>' +
-                        (Number(metreParts[1]) || 4) + '</beat-type>');
-                    out.push('                </time>');
-                    out.push('            </attributes>');
-                }
             }
 
             // Левая черта вольты идёт до нот: иначе при чтении номер не привяжется
@@ -608,6 +698,46 @@
 
             measure.forEach(function (element) {
                 var index = elementIndex++;
+
+                // Смена размера у ноты: пишем <attributes><time>
+                if (element.metre && measureIndex > 0 && element === measure[0]) {
+                    var metreParts = String(element.metre).split('/');
+                    out.push('            <attributes>');
+                    out.push('                <time>');
+                    out.push('                    <beats>' +
+                        (Number(metreParts[0]) || 4) + '</beats>');
+                    out.push('                    <beat-type>' +
+                        (Number(metreParts[1]) || 4) + '</beat-type>');
+                    out.push('                </time>');
+                    out.push('            </attributes>');
+                }
+
+                // Смена ключа: <attributes><key><fifths> перед нотой
+                if (typeof element.keyFifths === 'number' && index > 0) {
+                    out.push('            <attributes>');
+                    out.push('                <key><fifths>' + element.keyFifths + '</fifths></key>');
+                    out.push('            </attributes>');
+                }
+
+                // 8va/8vb: начало и конец линии
+                var shiftValue = Number(element.octaveShift) || 0;
+                if (shiftValue !== currentOctaveShift) {
+                    if (shiftValue !== 0) {
+                        var shiftSize = Math.abs(shiftValue) >= 24 ? '15' : '8';
+                        out.push('            <direction>');
+                        out.push('                <direction-type><octave-shift type="' +
+                            (shiftValue > 0 ? 'up' : 'down') + '" size="' + shiftSize + '"/></direction-type>');
+                        out.push('            </direction>');
+                    } else {
+                        out.push('            <direction>');
+                        out.push('                <direction-type><octave-shift type="stop"/></direction-type>');
+                        out.push('            </direction>');
+                    }
+                    currentOctaveShift = shiftValue;
+                }
+
+                directionsBefore(element).forEach(function (line) { out.push(line); });
+
                 var lines = noteXml(element, {
                     tieStart: ties.starts[index],
                     tieStop: ties.stops[index],
@@ -617,6 +747,8 @@
                     variant: element.currentVariant
                 });
                 lines.forEach(function (line) { out.push(line); });
+
+                directionsAfter(element).forEach(function (line) { out.push(line); });
             });
 
             if (measure.some(function (element) { return element.voltaStop; })) {
@@ -1040,6 +1172,37 @@
             if (item.repeatStart) element.repeatStart = true;
             if (item.repeatEnd) element.repeatEnd = true;
 
+            // Слой «как играть»: артикуляции, фермата, орнаменты, дыхание,
+            // динамика, вилки, слова и переходы
+            if (item.articulations) element.articulations = item.articulations.slice();
+            if (item.fermata) element.fermata = true;
+            if (item.ornaments) element.ornaments = item.ornaments.slice();
+            if (item.breathMark) element.breathMark = true;
+            if (item.scoop) element.scoop = true;
+            if (item.glissStart) element.glissStart = true;
+            if (item.glissStop) element.glissStop = true;
+            if (item.stem) element.stem = item.stem;
+            if (item.beams) element.beams = item.beams.map(function (beam) {
+                return { number: beam.number, value: beam.value };
+            });
+            if (item.dynamics) element.dynamics = item.dynamics;
+            if (item.wedgeStart) element.wedgeStart = item.wedgeStart;
+            if (item.wedgeStop) element.wedgeStop = true;
+            if (item.words) element.words = item.words.map(function (word) {
+                return { text: word.text, placement: word.placement || 'above' };
+            });
+            if (item.segnoMark) element.segnoMark = item.segnoMark;
+            if (item.codaMark) element.codaMark = item.codaMark;
+            if (item.segnoSign) element.segnoSign = true;
+            if (item.codaSign) element.codaSign = true;
+            if (item.dacapo) element.dacapo = true;
+            if (item.dalsegno) element.dalsegno = item.dalsegno;
+            if (item.tocoda) element.tocoda = item.tocoda;
+            if (item.fine) element.fine = true;
+            if (typeof item.keyFifths === 'number') element.keyFifths = item.keyFifths;
+            // Линия 8va/8vb: по этой метке рисуется скобка
+            if (item.octaveShift) element.octaveShift = item.octaveShift;
+
             // Наложение: этот момент уже занят нотой. Приложение одноголосное,
             // поэтому остаётся верхняя линия - так же, как из аккорда
             if (!item.isRest && item.startBeat < cursor - 0.01) {
@@ -1203,8 +1366,8 @@
         var alterMatch = new RegExp('<' + prefix + 'alter>([^<]*)</' + prefix + 'alter>').exec(noteXml);
         var octaveMatch = new RegExp('<' + prefix + 'octave>([^<]*)</' + prefix + 'octave>').exec(noteXml);
         var alter = alterMatch ? Number(alterMatch[1]) || 0 : 0;
-        var accidental = alter > 0 ? '#' : (alter < 0 ? 'b' : '');
-        var name = stepMatch[1].trim() + accidental + (octaveMatch ? octaveMatch[1].trim() : '4');
+        var name = stepMatch[1].trim() + accidentalText(alter) +
+            (octaveMatch ? octaveMatch[1].trim() : '4');
 
         // pitchNumber считает от до нулевой октавы (C4 = 48), а приложение и
         // MIDI - от до первой (C4 = 60). Без этой поправки сопровождение
@@ -1322,6 +1485,113 @@
         var pendingVolta = null;   // номер концовки, объявленной перед нотами
         var pendingRepeat = false; // реприза, объявленная перед нотами
 
+        // Указания «как играть»: динамика, вилки, слова, метки segno/coda.
+        // Стоят перед нотой - копим и отдаём следующей ноте. Переходы
+        // (Fine, D.C., D.S., To Coda) стоят после ноты - отдаём предыдущей
+        var pendingMarks = {};
+        var currentFifths = null;
+
+        function previousItem(inMeasure) {
+            if (inMeasure.length) return inMeasure[inMeasure.length - 1];
+            return items.length ? items[items.length - 1] : null;
+        }
+
+        // Слова к элементу: может быть несколько указаний подряд
+        function addWords(target, words) {
+            if (!words || !words.length) return;
+            target.words = (target.words || []).concat(words);
+        }
+
+        function readDirectionMarks(inner, inMeasure) {
+            var directionTag = /<direction([^>]*)>/.exec(inner);
+            var placement = directionTag ? attributeOf(' ' + directionTag[1] + ' ', 'placement') : '';
+            var marks = {};
+
+            // Динамика: <dynamics><mf/></dynamics> или <other-dynamics>sff</other-dynamics>
+            var dynBlock = /<dynamics(?=[\s>])[^>]*>([\s\S]*?)<\/dynamics>/.exec(inner);
+            if (dynBlock) {
+                var other = /<other-dynamics>([\s\S]*?)<\/other-dynamics>/.exec(dynBlock[1]);
+                if (other) marks.dynamics = 'other:' + unescapeXml(other[1]).trim();
+                else {
+                    var dynTag = /<([a-z]+)\s*\/?>/.exec(dynBlock[1]);
+                    if (dynTag) marks.dynamics = dynTag[1];
+                }
+            }
+
+            // Вилка: crescendo/diminuendo и её конец
+            var wedge = /<wedge([^>]*)>/.exec(inner);
+            if (wedge) {
+                var wedgeType = attributeOf(' ' + wedge[1] + ' ', 'type');
+                if (wedgeType === 'crescendo' || wedgeType === 'diminuendo') marks.wedgeStart = wedgeType;
+                else if (wedgeType === 'stop') marks.wedgeStop = true;
+            }
+
+            // Слова: текст указания и сторона
+            var wordRe = /<words(?=[\s>])[^>]*>([\s\S]*?)<\/words>/g;
+            var wordMatch;
+            while ((wordMatch = wordRe.exec(inner))) {
+                var wordText = unescapeXml(wordMatch[1]).trim();
+                if (!wordText) continue;
+                marks.words = marks.words || [];
+                marks.words.push({ text: wordText, placement: placement || 'above' });
+            }
+
+            // Визуальные знаки segno/coda в указании
+            if (/<segno\b/.test(inner)) marks.segnoSign = true;
+            if (/<coda\b/.test(inner)) marks.codaSign = true;
+
+            // Звуковые атрибуты: метки и переходы
+            var soundMatch = /<sound([^>]*)>/.exec(inner);
+            var attrs = soundMatch ? soundMatch[1] : '';
+            var isTrigger = false;
+            if (attrs) {
+                if (/\bdacapo=/.test(attrs)) {
+                    var dacapo = attributeOf(' ' + attrs + ' ', 'dacapo');
+                    if (dacapo === 'yes' || dacapo === '1') { marks.dacapo = true; isTrigger = true; }
+                }
+                if (/\bdalsegno=/.test(attrs)) {
+                    marks.dalsegno = attributeOf(' ' + attrs + ' ', 'dalsegno') || '1';
+                    isTrigger = true;
+                }
+                if (/\btocoda=/.test(attrs)) {
+                    marks.tocoda = attributeOf(' ' + attrs + ' ', 'tocoda') || '1';
+                    isTrigger = true;
+                }
+                if (/\bfine=/.test(attrs)) {
+                    var fine = attributeOf(' ' + attrs + ' ', 'fine');
+                    if (fine === 'yes' || fine === '1') { marks.fine = true; isTrigger = true; }
+                }
+                if (/\bsegno=/.test(attrs)) marks.segnoMark = attributeOf(' ' + attrs + ' ', 'segno') || '1';
+                if (/\bcoda=/.test(attrs)) marks.codaMark = attributeOf(' ' + attrs + ' ', 'coda') || '1';
+            }
+
+            if (isTrigger) {
+                // Переход: всё указание (и слова, и знак) - к предыдущей ноте
+                var target = previousItem(inMeasure);
+                if (target) {
+                    Object.keys(marks).forEach(function (key) {
+                        if (key === 'words') addWords(target, marks.words);
+                        else if (key === 'segnoSign' || key === 'codaSign') target[key] = true;
+                        else target[key] = marks[key];
+                    });
+                } else {
+                    Object.keys(marks).forEach(function (key) {
+                        if (key === 'words') {
+                            pendingMarks.words = (pendingMarks.words || []).concat(marks.words);
+                        } else pendingMarks[key] = marks[key];
+                    });
+                }
+                return;
+            }
+
+            // Обычное указание: перед нотой - копим до следующей
+            Object.keys(marks).forEach(function (key) {
+                if (key === 'words') {
+                    pendingMarks.words = (pendingMarks.words || []).concat(marks.words);
+                } else pendingMarks[key] = marks[key];
+            });
+        }
+
         measures.forEach(function (measure) {
             var cursor = 0;
             var maxCursor = 0;
@@ -1379,6 +1649,8 @@
                         else if (shiftType === 'stop') octaveShift = 0;
                         // continue значит знак тянется на следующую строку: оставляем
                     }
+                    // Динамика, вилки, слова, segno/coda и переходы
+                    readDirectionMarks(inner, inMeasure);
                     return;
                 }
 
@@ -1397,6 +1669,17 @@
                     }
                     var shift = transposeOf(inner);
                     if (shift !== null) transpose = shift;
+
+                    // Смена ключа: <fifths> в этом такте. Первый такт - просто
+                    // начальный ключ, дальше - смена; отдаём следующей ноте
+                    var fifthsChange = /<fifths>(-?\d+)<\/fifths>/.exec(inner);
+                    if (fifthsChange) {
+                        var nextFifths = Number(fifthsChange[1]);
+                        if (nextFifths !== currentFifths) {
+                            currentFifths = nextFifths;
+                            pendingMarks.keyFifths = nextFifths;
+                        }
+                    }
                     if (/<sign>\s*percussion\s*<\/sign>/.test(inner)) percussion = true;
                     return;
                 }
@@ -1470,6 +1753,55 @@
                 pendingVolta = null;
                 pendingRepeat = false;
 
+                // Знаки у самой ноты: артикуляции, фермата, орнаменты,
+                // дыхание, глиссандо, штиль и рёбра
+                var artBlock = /<articulations>([\s\S]*?)<\/articulations>/.exec(inner);
+                if (artBlock) {
+                    var articulations = [];
+                    var artRe = /<(staccato|staccatissimo|tenuto|accent|strong-accent|breath-mark|scoop)\b/g;
+                    var artMatch;
+                    while ((artMatch = artRe.exec(artBlock[1]))) {
+                        if (artMatch[1] === 'breath-mark') item.breathMark = true;
+                        else if (artMatch[1] === 'scoop') item.scoop = true;
+                        else articulations.push(artMatch[1]);
+                    }
+                    if (articulations.length) item.articulations = articulations;
+                }
+                if (/<fermata\b/.test(inner)) item.fermata = true;
+                var ornamentBlock = /<ornaments>([\s\S]*?)<\/ornaments>/.exec(inner);
+                if (ornamentBlock) {
+                    var ornaments = [];
+                    var ornamentRe = /<(trill-mark|mordent|inverted-mordent|turn|inverted-turn)\b/g;
+                    var ornamentMatch;
+                    while ((ornamentMatch = ornamentRe.exec(ornamentBlock[1]))) {
+                        ornaments.push(ornamentMatch[1]);
+                    }
+                    if (ornaments.length) item.ornaments = ornaments;
+                }
+                var glissandoRe = /<glissando[^>]*type="(start|stop)"/g;
+                var glissandoMatch;
+                while ((glissandoMatch = glissandoRe.exec(inner))) {
+                    if (glissandoMatch[1] === 'start') item.glissStart = true;
+                    else item.glissStop = true;
+                }
+                var stemMatch = /<stem>(up|down)<\/stem>/.exec(inner);
+                if (stemMatch) item.stem = stemMatch[1];
+                var beamRe = /<beam number="(\d+)">(begin|continue|end|forward hook|backward hook)<\/beam>/g;
+                var beamMatch;
+                var beams = [];
+                while ((beamMatch = beamRe.exec(inner))) {
+                    beams.push({ number: Number(beamMatch[1]), value: beamMatch[2] });
+                }
+                if (beams.length) item.beams = beams;
+
+                // Указания, накопленные перед нотой: динамика, вилки,
+                // слова, метки segno/coda, смена ключа
+                Object.keys(pendingMarks).forEach(function (key) {
+                    if (key === 'words') addWords(item, pendingMarks.words);
+                    else item[key] = pendingMarks[key];
+                });
+                pendingMarks = {};
+
                 if (!isRest) {
                     var pitch = midiOfNote(inner);
                     // Ноту без высоты, которую мы не понимаем, лучше пропустить
@@ -1478,15 +1810,11 @@
                     item.noteName = pitch.name;
                     item.pitch = pitch.midi;
 
-                    // 8va и 8vb: ноты записаны условно, звучат на октаву выше/ниже
-                    if (octaveShift) {
-                        item.pitch = pitch.midi + octaveShift;
-                        var decoded = pitchOf(pitch.name);
-                        if (decoded && !pitch.unpitched) {
-                            var accidental = decoded.alter > 0 ? '#' : (decoded.alter < 0 ? 'b' : '');
-                            item.noteName = decoded.step + accidental + (decoded.octave + octaveShift / 12);
-                        }
-                    }
+                    // 8va/8vb: по спецификации <pitch> уже звучащая высота,
+                    // <octave-shift> говорит только, как ноты напечатаны. Сдвигать
+                    // высоту нельзя - иначе нота звучит и показывается на октаву мимо.
+                    // Закончился сдвиг только для линии 8va (item.octaveShift)
+                    if (octaveShift) item.octaveShift = octaveShift;
 
                     // Ударные: по названию инструмента видно, бочка это или хай-хэт
                     if (pitch.unpitched) {

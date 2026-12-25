@@ -89,12 +89,20 @@
         return markup;
     }
 
+    // Один знак ставим как раньше, двойной (##, bb) - двумя рядом, со
+    // сдвигом влево, чтобы второй не наезжал на головку
     function accidentalMarkup(accidental) {
-        if (accidental !== '#' && accidental !== 'b') return '';
-        var glyph = accidental === '#' ? '#' : '\u266D';
-        return '<text class="glyph-accidental" x="-17" y="5" text-anchor="middle" ' +
-            'font-family="Georgia, \'Times New Roman\', serif" font-size="16" fill="#111111">' +
-            glyph + '</text>';
+        if (!accidental) return '';
+        var sign = String(accidental);
+        if (!/^#+$|^b+$/.test(sign)) return '';
+        var glyph = sign.charAt(0) === '#' ? '#' : '\u266D';
+        var out = '';
+        for (var i = 0; i < sign.length; i++) {
+            out += '<text class="glyph-accidental" x="' + (-17 - i * 7) + '" y="5" text-anchor="middle" ' +
+                'font-family="Georgia, \'Times New Roman\', serif" font-size="16" fill="#111111">' +
+                glyph + '</text>';
+        }
+        return out;
     }
 
     // Невидимая зона захвата клика: сам SVG пропускает события сквозь пустое поле.

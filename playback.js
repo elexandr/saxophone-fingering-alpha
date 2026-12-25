@@ -12,8 +12,14 @@
 }(typeof window !== 'undefined' ? window : this, function () {
     'use strict';
 
-    var NOTE_RE = /^([A-Ga-g])([#b]?)(-?\d+)$/;
+    var NOTE_RE = /^([A-Ga-g])(#{1,3}|b{1,3})?(-?\d+)$/;
     var SEMITONE = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+
+    // Знак альтерации: ## = +2, bb = -2 (двойные знаки - тоже полутоны)
+    function accidentalValue(sign) {
+        if (!sign) return 0;
+        return sign.charAt(0) === '#' ? sign.length : -sign.length;
+    }
 
     // 'C#4' / 'Db4' -> частота в герцах. A4 = 440 Гц.
     // semitones - сдвиг инструмента: 0 даёт записанную ноту, -12 звучит на октаву ниже
@@ -24,7 +30,7 @@
         if (!m) return name;
 
         var base = SEMITONE[m[1].toUpperCase()];
-        var accidental = m[2] === '#' ? 1 : (m[2] === 'b' ? -1 : 0);
+        var accidental = accidentalValue(m[2]);
         var midi = (parseInt(m[3], 10) + 1) * 12 + base + accidental + (Number(semitones) || 0);
         var names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 
@@ -34,7 +40,7 @@
         var m = NOTE_RE.exec(String(name == null ? '' : name).trim());
         if (!m) return null;
         var base = SEMITONE[m[1].toUpperCase()];
-        var accidental = m[2] === '#' ? 1 : (m[2] === 'b' ? -1 : 0);
+        var accidental = accidentalValue(m[2]);
         var midi = (parseInt(m[3], 10) + 1) * 12 + base + accidental + (Number(semitones) || 0);
         return 440 * Math.pow(2, (midi - 69) / 12);
     }
@@ -137,26 +143,300 @@
         return pairs;
     }
 
-    // Порядок индексов для воспроизведения: участок репризы играется дважды.
+    // Концовки (вольты): участки от voltaStart до voltaStop, номер - строка.
+    // Соседние концовки собираем в группы: группа - это одна реприза
+    // с несколькими проходами (1-я концовка, 2-я и т.д.)
+    function computeVoltaRanges(elements) {
+        var list = elements || [];
+        var ranges = [];
+        var open = null;
+
+        for (var i = 0; i < list.length; i++) {
+            var element = list[i];
+            if (element.voltaStart) {
+                if (open) { open.end = i - 1; ranges.push(open); }
+                open = { start: i, end: i, number: String(element.voltaStart) };
+            }
+            if (open && element.voltaStop) {
+                open.end = i;
+                ranges.push(open);
+                open = null;
+            }
+        }
+        if (open) { open.end = list.length - 1; ranges.push(open); }
+        return ranges;
+    }
+
+    function groupVoltas(ranges) {
+        var groups = [];
+        var current = null;
+        ranges.forEach(function (range) {
+            if (current && range.start <= current.end + 1) {
+                current.ranges.push(range);
+                current.end = range.end;
+            } else {
+                current = { ranges: [range], start: range.start, end: range.end };
+                groups.push(current);
+            }
+        });
+        return groups;
+    }
+
+    function voltaRangeAt(group, index) {
+        for (var i = 0; i < group.ranges.length; i++) {
+            if (index >= group.ranges[i].start && index <= group.ranges[i].end) return group.ranges[i];
+        }
+        return null;
+    }
+
+    function voltaGroupAt(groups, index) {
+        for (var i = 0; i < groups.length; i++) {
+            if (index >= groups[i].start && index <= groups[i].end) return groups[i];
+        }
+        return null;
+    }
+
+    // --- слой «как играть» ---
+
+    // Относительная громкость динамики: f - середина, ppp тихо, fff громко
+    var DYNAMIC_LEVELS = {
+        ppp: 0.35, pp: 0.5, p: 0.65, mp: 0.8, mf: 0.9,
+        f: 1.0, ff: 1.15, fff: 1.3
+    };
+
+    // Фермата удлиняет ноту (и паузу) в полтора-два раза
+    var FERMATA_FACTOR = 1.75;
+    // Артикуляции: длина звука от полной (остальное - пауза до следующей ноты)
+    var STACCATO_FACTOR = 0.5;
+    var STACCATISSIMO_FACTOR = 0.3;
+    // Дыхание: звук обрывается раньше, чтобы был вдох
+    var BREATH_FACTOR = 0.6;
+
+    // Что значит знак динамики: apply - новый постоянный уровень,
+    // accent - громче только эта нота, next - постоянный уровень после неё
+    function dynamicInfo(raw) {
+        var text = String(raw || '').toLowerCase().trim();
+        if (!text) return {};
+        if (text.indexOf('other:') === 0) {
+            var other = text.slice(6);
+            if (/^s/.test(other)) return { accent: 1.45 };
+            if (/^f/.test(other) && /p/.test(other)) return { accent: 1.2, next: 'p' };
+            var match = /^(ppp|pp|p|mp|mf|fff|ff|f)/.exec(other);
+            if (match) return { apply: match[1] };
+            return {};
+        }
+        if (text === 'sf' || text === 'fz' || text === 'sfz') return { accent: 1.45 };
+        if (text === 'fp') return { accent: 1.25, next: 'p' };
+        if (Object.prototype.hasOwnProperty.call(DYNAMIC_LEVELS, text)) return { apply: text };
+        return {};
+    }
+
+    // План исполнения: для каждого элемента последовательности -
+    // level (множитель громкости, 1 - как раньше) и length (доля звука),
+    // а также flag удлинения ферматой. Чистая функция: её проверяют тесты.
+    function performancePlan(elements) {
+        var list = elements || [];
+        var levels = [];
+        var currentLevel = 1;
+
+        for (var i = 0; i < list.length; i++) {
+            var element = list[i];
+            var info = dynamicInfo(element.dynamics);
+            if (info.apply) {
+                currentLevel = DYNAMIC_LEVELS[info.apply];
+                levels[i] = currentLevel;
+            } else if (info.accent) {
+                levels[i] = currentLevel * info.accent;
+            } else {
+                levels[i] = currentLevel;
+            }
+            if (info.next) currentLevel = DYNAMIC_LEVELS[info.next];
+        }
+
+        // Вилки: от начала до конца линейно к следующей динамике,
+        // а если её нет - на 35% громче (crescendo) или на 25% тише (diminuendo)
+        var cumulative = [0];
+        for (var b = 0; b < list.length; b++) {
+            cumulative.push(cumulative[b] + beatsOf(list[b]));
+        }
+        for (var w = 0; w < list.length; w++) {
+            if (!list[w].wedgeStart) continue;
+            var end = w;
+            for (var k = w + 1; k < list.length; k++) {
+                end = k;
+                if (list[k].wedgeStop) break;
+            }
+            var from = w > 0 ? levels[w - 1] : levels[w];
+            var targetLevel = null;
+            for (var t = end; t < list.length; t++) {
+                if (list[t].dynamics) { targetLevel = levels[t]; break; }
+            }
+            if (targetLevel === null) {
+                targetLevel = from * (list[w].wedgeStart === 'crescendo' ? 1.35 : 0.75);
+            }
+            // Вилка растёт от начала первой ноты до начала ноты с wedgeStop
+            var spanStart = cumulative[w];
+            var spanEnd = cumulative[end];
+            for (var q = w; q <= end; q++) {
+                var share = spanEnd > spanStart
+                    ? (cumulative[q] - spanStart) / (spanEnd - spanStart) : 0;
+                share = Math.max(0, Math.min(1, share));
+                levels[q] = from + (targetLevel - from) * share;
+            }
+        }
+
+        var plan = [];
+        for (var e = 0; e < list.length; e++) {
+            var item = list[e];
+            var length = 1;
+            var arts = item.articulations || [];
+            if (arts.indexOf('staccatissimo') >= 0) length = STACCATISSIMO_FACTOR;
+            else if (arts.indexOf('staccato') >= 0) length = STACCATO_FACTOR;
+            if (item.breathMark) length = Math.min(length, BREATH_FACTOR);
+            plan.push({
+                level: Math.max(0.05, Math.min(1.5, levels[e] || 1)),
+                length: length,
+                fermata: !!item.fermata
+            });
+        }
+        return plan;
+    }
+
+    // Позиция в порядке воспроизведения первой ноты с меткой segno/coda
+    function findMarkPosition(order, list, field, value) {
+        for (var i = 0; i < order.length; i++) {
+            var element = list[order[i]];
+            if (String(element[field]) === String(value)) return i;
+        }
+        return -1;
+    }
+
+    // Переходы D.C./D.S./Fine/Coda поверх готового порядка: каждый переход
+    // срабатывает один раз, Fine останавливает только после перехода
+    function applyNavigation(order, list) {
+        var navigated = [];
+        var fired = {};
+        var jumped = false;
+        var position = 0;
+        var guard = order.length * 6 + 64;
+
+        // Элемент с переходом может стоять в репризе и встретиться дважды:
+        // переход делаем только на последнем его проходе
+        var lastPosition = {};
+        for (var p = 0; p < order.length; p++) lastPosition[order[p]] = p;
+
+        while (position >= 0 && position < order.length && guard-- > 0) {
+            var element = list[order[position]];
+            var isLast = lastPosition[order[position]] === position;
+            navigated.push(order[position]);
+
+            if (element.dacapo && !fired.dacapo && isLast) {
+                fired.dacapo = true;
+                jumped = true;
+                position = 0;
+                continue;
+            }
+            if (element.dalsegno && !fired.dalsegno && isLast) {
+                fired.dalsegno = true;
+                jumped = true;
+                var segno = findMarkPosition(order, list, 'segnoMark', element.dalsegno);
+                position = segno >= 0 ? segno : position + 1;
+                continue;
+            }
+            if (element.tocoda && !fired.tocoda && jumped && isLast) {
+                fired.tocoda = true;
+                var coda = findMarkPosition(order, list, 'codaMark', element.tocoda);
+                position = coda >= 0 ? coda : position + 1;
+                continue;
+            }
+            if (element.fine && jumped) break;
+
+            position++;
+        }
+
+        return navigated;
+    }
+
+    // Порядок индексов для воспроизведения: участок репризы играется дважды,
+    // а при концовках каждый проход играет свою концовку: 1-й проход - 1-ю,
+    // 2-й - вторую; первая на втором проходе пропускается.
     function buildPlaybackOrder(elements) {
         var list = elements || [];
         var pairs = computeRepeatPairs(list);
+        var groups = groupVoltas(computeVoltaRanges(list));
         var repeatFrom = {};
 
         pairs.forEach(function (pair) {
             repeatFrom[pair.end] = pair.start;
         });
 
+        // Какие концовки относятся к репризе: группа, в которую попал её конец
+        var pairGroup = {};
+        pairs.forEach(function (pair) {
+            var group = voltaGroupAt(groups, pair.end);
+            if (group) pairGroup[pair.end] = group;
+        });
+
+        function voltaCount(group) {
+            var max = 0;
+            group.ranges.forEach(function (range) {
+                var number = parseInt(range.number, 10) || 0;
+                if (number > max) max = number;
+            });
+            return Math.max(2, max);
+        }
+
         var order = [];
         var used = {};
         var index = 0;
-        var guard = list.length * 6 + 64; // страховка от зацикливания
+        var guard = list.length * 8 + 64; // страховка от зацикливания
+        var active = null; // { group: ..., pass: n, count: total }
 
         while (index < list.length && guard-- > 0) {
+            var group = voltaGroupAt(groups, index);
+
+            if (group) {
+                var range = voltaRangeAt(group, index);
+                var pass = (active && active.group === group) ? active.pass : 1;
+                var number = parseInt(range.number, 10) || 0;
+
+                // Не наша концовка: этот проход её не играет
+                if (number !== pass) {
+                    index = range.end + 1;
+                    continue;
+                }
+
+                order.push(index);
+
+                if (index === range.end) {
+                    var count = voltaCount(group);
+                    var pair = pairs.filter(function (item) {
+                        return item.end === range.end || (item.end >= group.start && item.end <= group.end);
+                    })[0] || null;
+
+                    if (pair && pass + 1 <= count) {
+                        active = { group: group, pass: pass + 1, count: count };
+                        index = pair.start;
+                    } else {
+                        active = null;
+                        index = group.end + 1;
+                    }
+                    continue;
+                }
+
+                index++;
+                continue;
+            }
+
             order.push(index);
 
             if (Object.prototype.hasOwnProperty.call(repeatFrom, index) && !used[index]) {
                 used[index] = true;
+                var ending = pairGroup[index];
+                if (ending) {
+                    // У репризы есть концовки: второй проход играет вторую
+                    active = { group: ending, pass: 2, count: voltaCount(ending) };
+                }
                 index = repeatFrom[index];
                 continue;
             }
@@ -164,7 +444,8 @@
             index++;
         }
 
-        return order;
+        // Переходы D.C./D.S./Fine/Coda
+        return applyNavigation(order, list);
     }
 
     // Готовая последовательность элементов для проигрывателя
@@ -240,7 +521,8 @@
         var attack = 0.025;
         var release = 0.09;
         var end = startAt + durationSec;
-        var volume = level === undefined ? 1 : Math.max(0, Math.min(1, Number(level) || 0));
+        // Динамика бывает громче базовой (f, ff, fff, акценты) - до 1.5
+        var volume = level === undefined ? 1 : Math.max(0, Math.min(1.5, Number(level) || 0));
         var peak = 0.3 * volume;
 
         var osc1 = ctx.createOscillator();
@@ -602,8 +884,20 @@
 
         // Связанные лигой ноты звучат одним протянутым звуком: вторую не
         // ударяем, а продлеваем первую. Цепочка из трёх и более тоже
-        var plan = list.map(function (element) {
-            return { element: element, seconds: secondsFor(element, tempo), skip: false, head: null };
+        // Слой «как играть»: громкость динамики, вилки, артикуляции,
+        // ферматы и дыхание считаем по всей последовательности сразу
+        var performance = performancePlan(list);
+        var plan = list.map(function (element, index) {
+            var seconds = secondsFor(element, tempo);
+            if (element.fermata) seconds *= FERMATA_FACTOR;
+            return {
+                element: element,
+                seconds: seconds,
+                skip: false,
+                head: null,
+                lengthFactor: performance[index] ? performance[index].length : 1,
+                level: performance[index] ? performance[index].level : 1
+            };
         });
 
         for (var p = 0; p + 1 < plan.length; p++) {
@@ -780,7 +1074,10 @@
                 // Связанная нота продолжает звук предыдущей: её не ударяем
                 skip: item.skip,
                 // Под лигой нота звучит всю длительность, без разрыва
-                joined: slurJoined[index] || (slurJoined[index - 1] && !element.slurEnd && index > 0)
+                joined: slurJoined[index] || (slurJoined[index - 1] && !element.slurEnd && index > 0),
+                // Артикуляция/дыхание сокращают звук, динамика меняет громкость
+                lengthFactor: item.lengthFactor === undefined ? 1 : item.lengthFactor,
+                level: item.level === undefined ? 1 : item.level
             });
             // Время идёт по исходным длительностям: лига меняет звук, не такт
             beatCursor += beatsOf(element);
@@ -829,7 +1126,8 @@
                     }
 
                     self.scheduleNote(frequency, step.startAt,
-                        step.seconds * (step.joined ? 1 : 0.92), self.melodyBus);
+                        step.seconds * (step.joined ? 1 : 0.92) * (step.lengthFactor || 1),
+                        self.melodyBus, step.level);
                 }
 
                 if (self.metronomeLive) {
@@ -1046,6 +1344,9 @@
         secondsFor: secondsFor,
         totalSeconds: totalSeconds,
         computeRepeatPairs: computeRepeatPairs,
+        computeVoltaRanges: computeVoltaRanges,
+        performancePlan: performancePlan,
+        applyNavigation: applyNavigation,
         buildPlaybackOrder: buildPlaybackOrder,
         buildSequence: buildSequence,
         audioSupported: audioSupported,

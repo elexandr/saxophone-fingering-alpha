@@ -1213,9 +1213,8 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
     
     accidentalOf(noteName) {
         if (!noteName) return '';
-        if (noteName.indexOf('#') !== -1) return '#';
-        if (noteName.indexOf('b') !== -1) return 'b';
-        return '';
+        const match = /^[A-G](#{1,3}|b{1,3})/.exec(String(noteName));
+        return match ? match[1] : '';
     }
     
     // Линейки стана: 4 дополнительные сверху, 5 основных, 4 дополнительные снизу
@@ -2776,9 +2775,24 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
         const systems = Array.from(document.querySelectorAll('.system'));
         if (!systems.length) return;
 
+        // Какой ключ действует перед каждой нотой: смена ключа по ходу
+        const keyAtNote = new Map();
+        const keyChangeAt = new Map();
+        let runningKey = this.keyFifths;
+        this.notes.forEach(element => {
+            if (typeof element.keyFifths === 'number') {
+                runningKey = element.keyFifths;
+                keyChangeAt.set(element.id, element.keyFifths);
+            }
+            keyAtNote.set(element.id, runningKey);
+        });
+
         // Лига, начавшаяся в прошлой строке: дорисовываем её начало слева
         let carriedSlur = null;
         let carriedTie = null;
+        // Вилка и глиссандо, начавшиеся в прошлой строке
+        let carriedWedge = null;
+        let carriedGliss = null;
 
         systems.forEach(system => {
             const old = system.querySelector('.notation-layer');
@@ -2789,6 +2803,7 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
 
             const systemRect = system.getBoundingClientRect();
             const shapes = [];
+            let openWedge = null;
 
             // Связующие лиги: между соседними нотами одной высоты
             notes.forEach((note, index) => {
@@ -2867,9 +2882,123 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
                 carriedSlur = openSlur;
             }
 
+            // Слой «как играть»: артикуляции, ферматы, дыхание, динамика,
+            // вилки, слова, орнаменты, segno/coda и глиссандо. Знаки идут
+            // поверх стана: аппликатуры под станом, им они не мешают
+            const marks = [];
+            const allElements = this.notes.filter(n => n.element && system.contains(n.element));
+
+            if (carriedGliss && allElements.length) {
+                marks.push(this.glissShape({ center: 8, headY: carriedGliss.headY }, this.noteBox(allElements[0], systemRect)));
+                carriedGliss = null;
+            }
+            if (carriedWedge && allElements.length) {
+                marks.push(this.wedgeShape(
+                    { center: 8, headY: carriedWedge.headY },
+                    this.noteBox(allElements[0], systemRect), carriedWedge.type));
+                carriedWedge = null;
+            }
+
+            let openGliss = null;
+            allElements.forEach(element => {
+                const box = this.noteBox(element, systemRect);
+                const x = box.center;
+                const top = Math.min(STAFF_MAIN_TOP, box.headY - 16);
+
+                if (element.articulations) {
+                    element.articulations.forEach((name, order) => {
+                        marks.push(this.articulationShape(name, x, top - 12 - order * 11));
+                    });
+                }
+                if (element.ornaments) {
+                    element.ornaments.forEach((name, order) => {
+                        marks.push(this.ornamentShape(name, x, top - 32 - order * 14));
+                    });
+                }
+                if (element.fermata) marks.push(this.fermataShape(x, top - 22));
+                if (element.breathMark) {
+                    marks.push('<text class="breath-mark" x="' + x.toFixed(1) + '" y="' + (top - 30).toFixed(1) +
+                        '" text-anchor="middle" font-size="18" font-weight="700" fill="#111">,</text>');
+                }
+                if (element.dynamics) {
+                    marks.push('<text class="dynamic-mark" x="' + x.toFixed(1) + '" y="' + (STAFF_MAIN_BOTTOM + 28) +
+                        '" text-anchor="middle" font-family="Georgia, serif" font-size="14" font-weight="700" font-style="italic" fill="#111">' +
+                        this.performanceText(element.dynamics) + '</text>');
+                }
+                if (element.wedgeStart) openWedge = { start: box, type: element.wedgeStart };
+                if (element.wedgeStop && openWedge) {
+                    marks.push(this.wedgeShape(openWedge.start, box, openWedge.type));
+                    openWedge = null;
+                }
+                if (element.words) {
+                    element.words.forEach((word, order) => {
+                        const below = word.placement === 'below';
+                        const y = below
+                            ? STAFF_MAIN_BOTTOM + 54 + order * 14
+                            : top - 46 - order * 14;
+                        marks.push('<text class="word-mark" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) +
+                            '" font-family="Georgia, serif" font-size="13" font-style="italic" fill="#111">' +
+                            this.escapeMarkup(word.text) + '</text>');
+                    });
+                }
+                if (element.segnoMark || element.segnoSign) {
+                    marks.push(this.segnoShape(x, top - 28));
+                }
+                if (element.codaMark || element.codaSign) {
+                    marks.push(this.codaShape(x, top - 28));
+                }
+                if (element.glissStart) openGliss = box;
+                if (element.glissStop && openGliss) {
+                    marks.push(this.glissShape(openGliss, box));
+                    openGliss = null;
+                }
+            });
+            if (openWedge) {
+                marks.push(this.wedgeShape(openWedge.start,
+                    { center: (system.scrollWidth || system.offsetWidth || 1000) - 16, headY: openWedge.start.headY },
+                    openWedge.type));
+                carriedWedge = { headY: openWedge.start.headY, type: openWedge.type };
+            }
+            if (openGliss) carriedGliss = { headY: openGliss.headY };
+
+            // Ключ строки: тот, что действует перед её первой нотой
+            const firstOfSystem = this.notes.filter(n => n.element && system.contains(n.element))[0];
+            const systemKey = firstOfSystem && keyAtNote.has(firstOfSystem.id)
+                ? keyAtNote.get(firstOfSystem.id) : this.keyFifths;
+            const keyShapes = this.drawKeySignature(systemKey);
+
+            // Смена ключа внутри строки: знаки перед нотой, с которой он сменился
+            allElements.forEach(element => {
+                if (!keyChangeAt.has(element.id)) return;
+                if (element === firstOfSystem) return;
+                marks.push(this.drawKeySignatureAt(keyChangeAt.get(element.id),
+                    this.noteBox(element, systemRect)));
+            });
+
+            // Линия 8va/8vb: над участком нот с одним сдвигом
+            let octaveRun = null;
+            allElements.forEach(element => {
+                const shift = Number(element.octaveShift) || 0;
+                if (shift && (!octaveRun || octaveRun.shift !== shift)) {
+                    if (octaveRun) {
+                        marks.push(this.octaveLine(octaveRun, octaveRun.lastBox || octaveRun.box));
+                    }
+                    const runBox = this.noteBox(element, systemRect);
+                    octaveRun = { shift: shift, box: runBox, lastBox: runBox };
+                } else if (shift && octaveRun) {
+                    octaveRun.lastBox = this.noteBox(element, systemRect);
+                } else if (!shift && octaveRun) {
+                    marks.push(this.octaveLine(octaveRun, octaveRun.lastBox || octaveRun.box));
+                    octaveRun = null;
+                }
+            });
+            if (octaveRun) {
+                marks.push(this.octaveLine(octaveRun,
+                    this.noteBox(allElements[allElements.length - 1], systemRect)));
+            }
+
             // Ключевые знаки есть всегда, когда тональность не до мажор
-            const keyShapes = this.drawKeySignature(this.keyFifths);
-            if (!shapes.length && !keyShapes) return;
+            if (!shapes.length && !keyShapes && !marks.length) return;
 
             const layer = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
             const width = system.scrollWidth || system.offsetWidth || 1000;
@@ -2877,7 +3006,7 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             layer.setAttribute('width', width);
             layer.setAttribute('height', 320);
             layer.setAttribute('viewBox', '0 0 ' + width + ' 320');
-            layer.innerHTML = keyShapes + shapes.join('');
+            layer.innerHTML = keyShapes + shapes.join('') + marks.join('');
             system.appendChild(layer);
         });
     }
@@ -2921,9 +3050,154 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             x2.toFixed(1) + ' ' + base.toFixed(1) + '"/>';
     }
 
+    // --- знаки «как играть» ---
+
+    escapeMarkup(text) {
+        return String(text === null || text === undefined ? '' : text)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    // Текст динамики: other:sff показываем как sff
+    performanceText(raw) {
+        const value = String(raw || '');
+        return this.escapeMarkup(value.indexOf('other:') === 0 ? value.slice(6) : value);
+    }
+
+    // Артикуляция у ноты: точка, клин, черта, акцент, сильный акцент
+    articulationShape(name, x, y) {
+        const cx = x.toFixed(1);
+        const cy = y.toFixed(1);
+        if (name === 'staccato') {
+            return '<circle class="articulation staccato" cx="' + cx + '" cy="' + cy + '" r="2.6" fill="#111"/>';
+        }
+        if (name === 'staccatissimo') {
+            return '<path class="articulation staccatissimo" d="M ' + (x - 3).toFixed(1) + ' ' + (y - 5).toFixed(1) +
+                ' L ' + (x + 3).toFixed(1) + ' ' + (y - 5).toFixed(1) + ' L ' + cx + ' ' + (y + 5).toFixed(1) +
+                ' Z" fill="#111"/>';
+        }
+        if (name === 'tenuto') {
+            return '<line class="articulation tenuto" x1="' + (x - 6).toFixed(1) + '" y1="' + cy +
+                '" x2="' + (x + 6).toFixed(1) + '" y2="' + cy + '" stroke="#111" stroke-width="1.8"/>';
+        }
+        if (name === 'accent') {
+            return '<path class="articulation accent" d="M ' + (x - 5).toFixed(1) + ' ' + (y - 5).toFixed(1) +
+                ' L ' + (x + 6).toFixed(1) + ' ' + cy + ' L ' + (x - 5).toFixed(1) + ' ' + (y + 5).toFixed(1) +
+                '" fill="none" stroke="#111" stroke-width="2"/>';
+        }
+        if (name === 'strong-accent') {
+            return '<path class="articulation strong-accent" d="M ' + (x - 6).toFixed(1) + ' ' + (y - 5).toFixed(1) +
+                ' L ' + cx + ' ' + (y + 5).toFixed(1) + ' L ' + (x + 6).toFixed(1) + ' ' + (y - 5).toFixed(1) +
+                '" fill="none" stroke="#111" stroke-width="2"/>';
+        }
+        return '';
+    }
+
+    // Орнамент: трель, мордент, инвертированный мордент, группетто
+    ornamentShape(name, x, y) {
+        const cx = x.toFixed(1);
+        const cy = y.toFixed(1);
+        if (name === 'trill-mark') {
+            return '<text class="ornament trill" x="' + (x - 8).toFixed(1) + '" y="' + (y + 4).toFixed(1) +
+                '" font-family="Georgia, serif" font-size="15" font-style="italic" font-weight="700" fill="#111">tr</text>' +
+                '<path class="ornament trill-wave" d="M ' + (x - 1).toFixed(1) + ' ' + (y + 6).toFixed(1) +
+                ' q 3 -4 6 0 t 6 0 t 6 0" fill="none" stroke="#111" stroke-width="1.4"/>';
+        }
+        if (name === 'mordent' || name === 'inverted-mordent') {
+            let path = '<path class="ornament ' + name + '" d="M ' + (x - 8).toFixed(1) + ' ' + (y + 3).toFixed(1) +
+                ' L ' + (x - 4).toFixed(1) + ' ' + (y - 4).toFixed(1) + ' L ' + cx + ' ' + (y + 3).toFixed(1) +
+                ' L ' + (x + 4).toFixed(1) + ' ' + (y - 4).toFixed(1) + ' L ' + (x + 8).toFixed(1) + ' ' + (y + 3).toFixed(1) +
+                '" fill="none" stroke="#111" stroke-width="1.6"/>';
+            if (name === 'inverted-mordent') {
+                path += '<line x1="' + cx + '" y1="' + (y - 7).toFixed(1) + '" x2="' + cx +
+                    '" y2="' + (y + 6).toFixed(1) + '" stroke="#111" stroke-width="1.4"/>';
+            }
+            return path;
+        }
+        if (name === 'turn') {
+            return '<path class="ornament turn" d="M ' + (x - 9).toFixed(1) + ' ' + (y + 5).toFixed(1) +
+                ' C ' + (x - 7).toFixed(1) + ' ' + (y - 6).toFixed(1) + ', ' + (x - 2).toFixed(1) + ' ' + (y - 6).toFixed(1) +
+                ', ' + cx + ' ' + (y + 2).toFixed(1) + ' C ' + (x + 2).toFixed(1) + ' ' + (y + 9).toFixed(1) + ', ' +
+                (x + 7).toFixed(1) + ' ' + (y + 8).toFixed(1) + ', ' + (x + 9).toFixed(1) + ' ' + (y - 3).toFixed(1) +
+                '" fill="none" stroke="#111" stroke-width="1.6"/>';
+        }
+        return '';
+    }
+
+    // Фермата: дуга с точкой
+    fermataShape(x, y) {
+        return '<path class="fermata" d="M ' + (x - 8).toFixed(1) + ' ' + y.toFixed(1) + ' A 8 8 0 0 1 ' +
+            (x + 8).toFixed(1) + ' ' + y.toFixed(1) + '" fill="none" stroke="#111" stroke-width="2"/>' +
+            '<circle class="fermata-dot" cx="' + x.toFixed(1) + '" cy="' + (y + 4).toFixed(1) + '" r="2.2" fill="#111"/>';
+    }
+
+    // Вилка crescendo/diminuendo: узкая у начала, широкая у конца (или наоборот)
+    wedgeShape(fromBox, toBox, type) {
+        const x1 = fromBox.center;
+        const x2 = toBox.center;
+        const y = STAFF_MAIN_BOTTOM + 42;
+        const openStart = type === 'diminuendo' ? 6 : 1.5;
+        const openEnd = type === 'diminuendo' ? 1.5 : 6;
+        return '<path class="wedge ' + (type || '') + '" d="M ' + x1.toFixed(1) + ' ' + (y - openStart).toFixed(1) +
+            ' L ' + x2.toFixed(1) + ' ' + (y - openEnd).toFixed(1) + ' L ' + x2.toFixed(1) + ' ' + (y + openEnd).toFixed(1) +
+            ' L ' + x1.toFixed(1) + ' ' + (y + openStart).toFixed(1) + ' Z" fill="#111"/>';
+    }
+
+    // Глиссандо: волнистая линия от ноты к ноте
+    glissShape(fromBox, toBox) {
+        const x1 = fromBox.center;
+        const y1 = fromBox.headY - 10;
+        const x2 = toBox.center;
+        const y2 = toBox.headY - 10;
+        const steps = 8;
+        let d = 'M ' + x1.toFixed(1) + ' ' + y1.toFixed(1);
+        for (let i = 1; i <= steps; i++) {
+            const t = i / steps;
+            const px = x1 + (x2 - x1) * t;
+            const py = y1 + (y2 - y1) * t + (i % 2 ? -5 : 5);
+            d += ' L ' + px.toFixed(1) + ' ' + py.toFixed(1);
+        }
+        return '<path class="glissando" d="' + d + '" fill="none" stroke="#111" stroke-width="1.6"/>';
+    }
+
+    // Segno и coda: знаки перехода
+    segnoShape(x, y) {
+        return '<text class="segno" x="' + x.toFixed(1) + '" y="' + (y + 8).toFixed(1) + '" text-anchor="middle" ' +
+            'font-family="Segoe UI Symbol, Georgia, serif" font-size="24" fill="#111">\uD834\uDD0B</text>';
+    }
+
+    codaShape(x, y) {
+        return '<text class="coda" x="' + x.toFixed(1) + '" y="' + (y + 8).toFixed(1) + '" text-anchor="middle" ' +
+            'font-family="Segoe UI Symbol, Georgia, serif" font-size="24" fill="#111">\uD834\uDD0C</text>';
+    }
+
     // Ключевые знаки: рисуем их между ключом и первой нотой.
     // Порядок и высоты знаков на скрипичном ключе заданы стандартом
-    drawKeySignature(fifths) {
+    // Ключевые знаки: startX - откуда начинать (у ключа или перед нотой)
+    drawKeySignatureAt(fifths, box) {
+        const count = Math.min(7, Math.abs(Number(fifths) || 0));
+        if (!count) return '';
+        const startX = box.center - 30 - count * 8;
+        return this.drawKeySignature(fifths, startX);
+    }
+
+    // Линия 8va/8vb: текст над (или под) участком и пунктир до конца
+    octaveLine(run, toBox) {
+        const shift = run.shift;
+        const above = shift > 0;
+        const label = Math.abs(shift) >= 24 ? (above ? '15ma' : '15mb') : (above ? '8va' : '8vb');
+        const x1 = run.box.center;
+        const x2 = Math.max(x1 + 24, toBox.center);
+        const y = above ? STAFF_MAIN_TOP - 30 : STAFF_MAIN_BOTTOM + 34;
+        const labelY = above ? y - 6 : y + 14;
+        return '<text class="octave-shift" x="' + x1.toFixed(1) + '" y="' + labelY.toFixed(1) +
+            '" font-family="Georgia, serif" font-size="13" font-style="italic" font-weight="700" fill="#111">' +
+            label + '</text>' +
+            '<line class="octave-shift-line" x1="' + (x1 + 26).toFixed(1) + '" y1="' + y.toFixed(1) +
+            '" x2="' + x2.toFixed(1) + '" y2="' + y.toFixed(1) + '" stroke="#111" stroke-width="1.3" ' +
+            'stroke-dasharray="4 3"/>';
+    }
+
+    drawKeySignature(fifths, startX) {
         const count = Math.min(7, Math.abs(Number(fifths) || 0));
         if (!count) return '';
 
@@ -2932,10 +3206,11 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
         const sharpRows = [90, 120, 80, 110, 140, 100, 130];
         const flatRows = [130, 100, 140, 110, 150, 120, 160];
         const rows = sharp ? sharpRows : flatRows;
+        const firstX = typeof startX === 'number' ? startX : STAFF_CLEF_INK_RIGHT;
 
         let shapes = '';
         for (let i = 0; i < count; i++) {
-            const x = STAFF_CLEF_INK_RIGHT + i * STAFF_KEY_STEP;
+            const x = firstX + i * STAFF_KEY_STEP;
             const y = rows[i];
             shapes += '<text class="key-sign" x="' + x + '" y="' + (y + 7) + '">' +
                 (sharp ? '\u266F' : '\u266D') + '</text>';
@@ -3849,7 +4124,32 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             this.prepareEnharmonicNotes();
         }
 
-        return noteMap[noteName] || { positionId: 1, displayName: noteName, hasFingering: false, fingering: null, variants: 1 };
+        const direct = noteMap[noteName];
+        if (direct) return direct;
+
+        // Двойной знак: F##4 звучит как G4, но стоит на линии фа. Позицию
+        // берём по букве, аппликатуру и звук - по энгармонической ноте
+        const double = /^([A-G])(##|bb)(-?\d+)$/.exec(String(noteName || ''));
+        if (double) {
+            const letters = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+            const alter = double[2] === '##' ? 2 : -2;
+            const octave = Number(double[3]);
+            const sameLine = noteMap[double[1] + double[2].charAt(0) + octave] ||
+                noteMap[double[1] + octave] || null;
+            const midi = (octave + 1) * 12 + letters[double[1]] + alter;
+            const sharpNames = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+            const soundName = sharpNames[((midi % 12) + 12) % 12] + (Math.floor(midi / 12) - 1);
+            const sound = noteMap[soundName] || null;
+            return {
+                positionId: sameLine ? sameLine.positionId : 1,
+                displayName: noteName,
+                hasFingering: !!(sound && sound.hasFingering),
+                fingering: sound ? sound.fingering : null,
+                variants: sound ? (sound.variants || 1) : 1
+            };
+        }
+
+        return { positionId: 1, displayName: noteName, hasFingering: false, fingering: null, variants: 1 };
     }
     
     // Обычные энгармонические пары: C#/Db, D#/Eb, F#/Gb, G#/Ab, A#/Bb.
@@ -4624,6 +4924,8 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
         }[mode];
         
         if (!replacements || !noteName) return noteName;
+        // Двойные знаки не переписываем: F## - это не F#
+        if (/^[A-G](#{2}|bb)/.test(String(noteName))) return noteName;
         
         const prefix = noteName.slice(0, 2);
         return replacements[prefix] ? replacements[prefix] + noteName.slice(2) : noteName;
@@ -4656,6 +4958,33 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
                 hasBarLine: !!note.hasBarLine,
                 repeatStart: !!note.repeatStart,
                 repeatEnd: !!note.repeatEnd,
+                // Вольты: без них концовки пропадут после перезагрузки
+                voltaStart: note.voltaStart || null,
+                voltaStop: !!note.voltaStop,
+                // Слой «как играть»: без него знаки пропадут после перезагрузки
+                articulations: note.articulations || null,
+                fermata: !!note.fermata,
+                ornaments: note.ornaments || null,
+                breathMark: !!note.breathMark,
+                scoop: !!note.scoop,
+                glissStart: !!note.glissStart,
+                glissStop: !!note.glissStop,
+                stem: note.stem || null,
+                beams: note.beams || null,
+                dynamics: note.dynamics || null,
+                wedgeStart: note.wedgeStart || null,
+                wedgeStop: !!note.wedgeStop,
+                words: note.words || null,
+                segnoMark: note.segnoMark || null,
+                codaMark: note.codaMark || null,
+                segnoSign: !!note.segnoSign,
+                codaSign: !!note.codaSign,
+                dacapo: !!note.dacapo,
+                dalsegno: note.dalsegno || null,
+                tocoda: note.tocoda || null,
+                fine: !!note.fine,
+                keyFifths: typeof note.keyFifths === 'number' ? note.keyFifths : null,
+                octaveShift: note.octaveShift || null,
                 // Размер, который пишется в начале этого такта
                 metre: note.metre || null
             })),
@@ -4796,6 +5125,36 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             element.hasBarLine = !!item.hasBarLine;
             element.repeatStart = !!item.repeatStart;
             element.repeatEnd = !!item.repeatEnd;
+            element.voltaStart = item.voltaStart || null;
+            element.voltaStop = !!item.voltaStop;
+            // Слой «как играть»
+            element.articulations = Array.isArray(item.articulations) ? item.articulations.slice() : null;
+            element.fermata = !!item.fermata;
+            element.ornaments = Array.isArray(item.ornaments) ? item.ornaments.slice() : null;
+            element.breathMark = !!item.breathMark;
+            element.scoop = !!item.scoop;
+            element.glissStart = !!item.glissStart;
+            element.glissStop = !!item.glissStop;
+            element.stem = item.stem || null;
+            element.beams = Array.isArray(item.beams) ? item.beams.map(function (beam) {
+                return { number: beam.number, value: beam.value };
+            }) : null;
+            element.dynamics = item.dynamics || null;
+            element.wedgeStart = item.wedgeStart || null;
+            element.wedgeStop = !!item.wedgeStop;
+            element.words = Array.isArray(item.words) ? item.words.map(function (word) {
+                return { text: word.text, placement: word.placement || 'above' };
+            }) : null;
+            element.segnoMark = item.segnoMark || null;
+            element.codaMark = item.codaMark || null;
+            element.segnoSign = !!item.segnoSign;
+            element.codaSign = !!item.codaSign;
+            element.dacapo = !!item.dacapo;
+            element.dalsegno = item.dalsegno || null;
+            element.tocoda = item.tocoda || null;
+            element.fine = !!item.fine;
+            element.keyFifths = typeof item.keyFifths === 'number' ? item.keyFifths : null;
+            element.octaveShift = item.octaveShift || null;
             // Размер над тактом: старый формат его не знал
             element.metre = item.metre || null;
         });
@@ -7049,6 +7408,41 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             // заданы явно, поэтому стан повторяет их один в один
             if (item.hasBarLine) element.hasBarLine = true;
             if (item.metre) element.metre = item.metre;
+            // Репризы и вольты из MusicXML: без переноса знаки не рисуются
+            // и повтор не играется
+            if (item.repeatStart) element.repeatStart = true;
+            if (item.repeatEnd) element.repeatEnd = true;
+            if (item.voltaStart) element.voltaStart = item.voltaStart;
+            if (item.voltaStop) element.voltaStop = true;
+            // Слой «как играть»: артикуляции, динамика, вилки, слова,
+            // ферматы, дыхание, орнаменты и переходы
+            if (item.articulations) element.articulations = item.articulations.slice();
+            if (item.fermata) element.fermata = true;
+            if (item.ornaments) element.ornaments = item.ornaments.slice();
+            if (item.breathMark) element.breathMark = true;
+            if (item.scoop) element.scoop = true;
+            if (item.glissStart) element.glissStart = true;
+            if (item.glissStop) element.glissStop = true;
+            if (item.stem) element.stem = item.stem;
+            if (item.beams) element.beams = item.beams.map(function (beam) {
+                return { number: beam.number, value: beam.value };
+            });
+            if (item.dynamics) element.dynamics = item.dynamics;
+            if (item.wedgeStart) element.wedgeStart = item.wedgeStart;
+            if (item.wedgeStop) element.wedgeStop = true;
+            if (item.words) element.words = item.words.map(function (word) {
+                return { text: word.text, placement: word.placement || 'above' };
+            });
+            if (item.segnoMark) element.segnoMark = item.segnoMark;
+            if (item.codaMark) element.codaMark = item.codaMark;
+            if (item.segnoSign) element.segnoSign = true;
+            if (item.codaSign) element.codaSign = true;
+            if (item.dacapo) element.dacapo = true;
+            if (item.dalsegno) element.dalsegno = item.dalsegno;
+            if (item.tocoda) element.tocoda = item.tocoda;
+            if (item.fine) element.fine = true;
+            if (typeof item.keyFifths === 'number') element.keyFifths = item.keyFifths;
+            if (item.octaveShift) element.octaveShift = item.octaveShift;
         });
 
         // Размер меняется по ходу пьесы: черты пришли из файла, стан рисует
