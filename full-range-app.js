@@ -125,6 +125,9 @@ class FullRangeStaffManager {
         this.showFingerings = true; // Показывать ряды аппликатур под станом
         this.imageSize = 80; // Ширина 80px, высота 200px
         this.displayMode = 'sharps'; // 'sharps' или 'flats'
+        // Дублировать знаки при ключе: включено - диезы и бемоли показываем
+        // у каждой ноты, выключено - только там, где знак нужен по правилам
+        this.duplicateAccidentals = true;
         this.tempo = 80; // Темп воспроизведения, ударов в минуту
         this.loopPlayback = false;
         this.loopRepeats = 20; // сколько раз играть по кругу
@@ -353,6 +356,9 @@ class FullRangeStaffManager {
                 this.setFingeringsVisible(e.target.checked);
             });
         }
+
+        const duplicateCheckbox = document.getElementById('duplicate-accidentals-toggle');
+        if (duplicateCheckbox) duplicateCheckbox.checked = this.duplicateAccidentals;
         
         const loopCheckbox = document.getElementById('loop-playback');
         if (loopCheckbox) {
@@ -1216,6 +1222,85 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
         const match = /^[A-G](#{1,3}|b{1,3})/.exec(String(noteName));
         return match ? match[1] : '';
     }
+
+    // Показ знаков альтерации по правилам нотации: '' | '#' | 'b' | '##' | 'bb' | 'natural'
+    // Ключ задаёт исходные знаки; случайный знак действует до конца такта
+    // на ту же высоту (буква и октава). При включённом "дублировать" каждый
+    // диез/бемоль показываем у ноты всегда, а бекар - когда он отменяет знак
+    accidentalPlan() {
+        const plan = new Map();
+        const sharpOrder = ['F', 'C', 'G', 'D', 'A', 'E', 'B'];
+        const flatOrder = ['B', 'E', 'A', 'D', 'G', 'C', 'F'];
+        const keyAlter = (letter, fifths) => {
+            const value = Number(fifths) || 0;
+            if (value > 0) {
+                const order = sharpOrder.indexOf(letter);
+                if (order >= 0 && order < Math.min(7, value)) return 1;
+            } else if (value < 0) {
+                const order = flatOrder.indexOf(letter);
+                if (order >= 0 && order < Math.min(7, -value)) return -1;
+            }
+            return 0;
+        };
+        // Черты тактов: конец такта сбрасывает действие случайных знаков
+        const bars = this.computeBarLines();
+        let key = Number(this.keyFifths) || 0;
+        let state = {};
+        this.notes.forEach(element => {
+            if (typeof element.keyFifths === 'number') {
+                key = element.keyFifths;
+                state = {};
+            }
+            if (element.isRest) { plan.set(element.id, ''); return; }
+            const match = /^([A-G])(#{1,3}|b{1,3})?(-?\d+)$/.exec(String(element.noteName || ''));
+            if (!match) { plan.set(element.id, ''); return; }
+            const letter = match[1];
+            const sign = match[2] || '';
+            const octave = match[3];
+            const alter = sign ? (sign.charAt(0) === '#' ? sign.length : -sign.length) : 0;
+            const pitch = letter + octave;
+            const effective = Object.prototype.hasOwnProperty.call(state, pitch)
+                ? state[pitch] : keyAlter(letter, key);
+            let shown = '';
+            if (alter !== effective) {
+                shown = alter === 0 ? 'natural' : sign;
+            } else if (alter !== 0 && this.duplicateAccidentals) {
+                shown = sign;
+            }
+            plan.set(element.id, shown);
+            state[pitch] = alter;
+            if (bars.has(element.id)) state = {};
+        });
+        return plan;
+    }
+
+    // Пересчитать показ знаков и перерисовать изменившиеся
+    refreshAccidentals() {
+        const plan = this.accidentalPlan();
+        let changed = 0;
+        this.notes.forEach(element => {
+            const shown = plan.has(element.id) ? plan.get(element.id) : '';
+            if (element.shownAccidental === shown) return;
+            element.shownAccidental = shown;
+            if (element.element) {
+                this.refreshElement(element);
+                changed++;
+            }
+        });
+        return changed;
+    }
+
+    // Дублировать знаки при ключе: включено - каждый диез/бемоль показываем
+    // у ноты, выключено - только там, где знак нужен по правилам нотации.
+    // Название ноты и звук при этом не меняются
+    setDuplicateAccidentals(value, silent = false) {
+        this.duplicateAccidentals = value !== false;
+        const checkbox = document.getElementById('duplicate-accidentals-toggle');
+        if (checkbox) checkbox.checked = this.duplicateAccidentals;
+        this.refreshAccidentals();
+        if (!silent) this.scheduleAutosave();
+        return this.duplicateAccidentals;
+    }
     
     // Линейки стана: 4 дополнительные сверху, 5 основных, 4 дополнительные снизу
     drawStaffLines(staff) {
@@ -1529,7 +1614,9 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             duration: element.duration,
             dotted: element.dotted,
             stemUp: element.stemUp,
-            accidental: element.accidental,
+            // Знак для показа: план учитывает ключ, такт и настройку дублирования
+            accidental: element.shownAccidental !== undefined && element.shownAccidental !== null
+                ? element.shownAccidental : element.accidental,
             grace: !!element.isGrace,
             graceSlash: this.graceSlashFor(element),
             // Рёбра из MusicXML: флажки не рисуем, штиль тянется до ребра
@@ -1823,6 +1910,8 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
         this.notationTimer = setTimeout(() => this.drawNotationCurves(), 0);
         this.closeDurationMenus();
         this.updateNotePositions();
+        // Знаки альтерации зависят от тактов и ключа: пересчитываем после раскладки
+        this.refreshAccidentals();
         this.updateNoteCount();
         this.updateAllFingerings();
         this.updateFileButtons();
@@ -2313,6 +2402,8 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
         const label = note.element.querySelector('.note-label');
         if (label) label.textContent = this.displayNoteName(newNoteInfo.displayName);
         this.refreshElement(note);
+        // Сменилась высота - могли смениться и знаки в этом такте
+        this.refreshAccidentals();
         
         document.getElementById('selected-note').textContent = newNoteInfo.displayName;
         document.getElementById('selected-note-info').textContent = t('note.info', { name: newNoteInfo.displayName, position: newNoteInfo.positionId });
@@ -3681,6 +3772,7 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
         // знаки остались бы от прежней тональности
         this.renderNotationMarks();
         this.drawNotationCurves();
+        this.refreshAccidentals();
 
         this.updateStatus(t('status.transposed', { n: changedCount }));
         this.scheduleAutosave();
@@ -5174,6 +5266,7 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
             this.updateFingering(selected);
         }
         
+        this.refreshAccidentals();
         this.scheduleAutosave();
         this.updateStatus(t(mode === 'sharps' ? 'status.sharps' : 'status.flats'));
     }
@@ -5328,6 +5421,7 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
                 saxShift: this.saxShift,
                 soundingNames: this.soundingNames,
                 graceSlashMode: this.graceSlashMode,
+                duplicateAccidentals: this.duplicateAccidentals,
                 countIn: this.countIn,
                 displayMode: this.displayMode,
                 tempo: this.tempo,
@@ -5726,6 +5820,7 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
                 appSoundShift: this.appSoundShift,
                 saxShift: this.saxShift,
                 soundingNames: this.soundingNames,
+                duplicateAccidentals: this.duplicateAccidentals,
                 countIn: this.countIn,
                 displayMode: this.displayMode
             }
@@ -5874,6 +5969,11 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
         // Черта у форшлагов
         if (settings && settings.graceSlashMode !== undefined) {
             this.applyGraceSlashMode(settings.graceSlashMode, true);
+        }
+
+        // Дублировать знаки при ключе
+        if (settings && settings.duplicateAccidentals !== undefined) {
+            this.setDuplicateAccidentals(settings.duplicateAccidentals, true);
         }
 
         // Ключевые знаки из сохранения
@@ -8063,6 +8163,13 @@ document.addEventListener('DOMContentLoaded', () => {
         staffManager.updateNoteNamesVisibility(e.target.checked);
         staffManager.scheduleAutosave();
     });
+
+    const duplicateToggle = document.getElementById('duplicate-accidentals-toggle');
+    if (duplicateToggle) {
+        duplicateToggle.addEventListener('change', (e) => {
+            staffManager.setDuplicateAccidentals(e.target.checked);
+        });
+    }
 
     // Черта у форшлагов: как в файле, всегда или никогда
     const graceSlashField = document.getElementById('grace-slash-mode');

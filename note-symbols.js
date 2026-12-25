@@ -101,6 +101,11 @@
     function accidentalMarkup(accidental) {
         if (!accidental) return '';
         var sign = String(accidental);
+        // Бекар: знак отмены (внутри такта после диеза/бемоля или при ключе)
+        if (sign === 'natural') {
+            return '<text class="glyph-accidental" x="-17" y="5" text-anchor="middle" ' +
+                'font-family="Georgia, \'Times New Roman\', serif" font-size="16" fill="#111111">\u266E</text>';
+        }
         if (!/^#+$|^b+$/.test(sign)) return '';
         var glyph = sign.charAt(0) === '#' ? '#' : '\u266D';
         var out = '';

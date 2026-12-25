@@ -207,6 +207,8 @@
             'setting.accidentals.sharpsHint': 'Показывать альтерации диезами: C#4',
             'setting.accidentals.flats': 'Бемоли (b)',
             'setting.accidentals.flatsHint': 'Показывать альтерации бемолями: Db4',
+            'setting.duplicateAccidentals': 'Дублировать знаки при ключе',
+            'setting.duplicateAccidentals.hint': 'Показывать диезы и бемоли у каждой ноты, даже если они уже есть в ключе или в этом такте. Выключите, чтобы знаки ставились только там, где они нужны по правилам нотации',
 
             'btn.transposeUp': 'Все вверх',
             'btn.transposeUp.hint': 'Транспонировать все ноты на полтона вверх',
@@ -674,6 +676,8 @@
             'setting.accidentals.sharpsHint': 'Show accidentals as sharps: C#4',
             'setting.accidentals.flats': 'Flats (b)',
             'setting.accidentals.flatsHint': 'Show accidentals as flats: Db4',
+            'setting.duplicateAccidentals': 'Duplicate key-signature accidentals',
+            'setting.duplicateAccidentals.hint': 'Show sharps and flats on every note even when they are already in the key signature or earlier in the bar. Turn off to show only accidentals required by notation rules',
 
             'btn.transposeUp': 'All up',
             'btn.transposeUp.hint': 'Transpose every note up by a semitone',
