@@ -3470,14 +3470,16 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
     }
 
     // Край препятствия для лиги: головка, штиль с ребром, знак артикуляции.
-    // above - лига сверху; для неё важен верхний край, для нижней - нижний
-    slurEdge(note, systemRect, above) {
+    // above - лига сверху; для неё важен верхний край, для нижней - нижний.
+    // skipArticulations - для концов лиги: они цепляются за головку (или
+    // конец штиля вверх), а штрихи остаются под дугой у самой ноты
+    slurEdge(note, systemRect, above, skipArticulations = false) {
         const box = this.noteBox(note, systemRect);
         const stemLength = note.beamStemLength || 44;
         let edge = above ? box.headY - 8 : box.headY + 8;
         if (above) {
             if (note.stemUp) edge = Math.min(edge, box.headY - stemLength - 3);
-            if (note.articulations && note.articulations.length) {
+            if (!skipArticulations && note.articulations && note.articulations.length) {
                 // Артикуляции рисуются над станом: точка, клин, черта
                 const artTop = Math.min(STAFF_MAIN_TOP, box.headY - 16) - 12 -
                     (note.articulations.length - 1) * 11 - 6;
@@ -3508,8 +3510,11 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
         const edges = span.map(note => this.slurEdge(note, systemRect, above));
         const clearance = 6;
         const extreme = above ? Math.min.apply(null, edges) : Math.max.apply(null, edges);
-        const yStart = edges[0] + (above ? -clearance : clearance);
-        const yEnd = edges[edges.length - 1] + (above ? -clearance : clearance);
+        // Концы лиги - у головок (или концов штилей вверх), штрихи - под
+        // дугой: поэтому высота концов считается без артикуляций, а середина
+        // (peak) - по всем препятствиям
+        const yStart = this.slurEdge(from, systemRect, above, true) + (above ? -clearance : clearance);
+        const yEnd = this.slurEdge(to, systemRect, above, true) + (above ? -clearance : clearance);
         const peak = extreme + (above ? -(clearance + 8) : (clearance + 8));
         const x1 = a.left + a.width * 0.5;
         const x2 = b.left + b.width * 0.5;
@@ -3781,13 +3786,15 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
         const b = this.noteBox(side === 'right' ? covered[covered.length - 1] : to, systemRect);
         const x1 = side === 'right' ? (a.left + a.width * 0.5) : 6;
         const x2 = side === 'right' ? (systemRect.width - 6) : (b.left + b.width * 0.5);
-        // На краю строки обе половины сходятся на высоте peak
+        // На краю строки обе половины сходятся на высоте peak; конец у ноты
+        // цепляется за головку (или штиль вверх), а не за артикуляцию
         const yStart = side === 'right'
-            ? edges[0] + (above ? -clearance : clearance)
+            ? this.slurEdge(covered[0], systemRect, above, true) + (above ? -clearance : clearance)
             : peak;
         const yEnd = side === 'right'
             ? peak
-            : edges[edges.length - 1] + (above ? -clearance : clearance);
+            : this.slurEdge(covered[covered.length - 1], systemRect, above, true) +
+                (above ? -clearance : clearance);
         // На ноте - острие, на краю строки - полная толщина: две половины
         // лиги сходятся на переносе без утоньшения
         const t0 = side === 'right' ? 0 : 3.2;
