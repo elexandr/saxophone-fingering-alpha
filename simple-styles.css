@@ -1069,10 +1069,9 @@ body.sidebar-collapsed .sidebar-rail {
 
 .notation-layer .tie,
 .notation-layer .slur {
-    fill: none;
-    stroke: #1a1a1a;
-    stroke-width: 2.2;
-    stroke-linecap: round;
+    /* Дуги - залитые фигуры-серпы: толще в середине, к концам сходят на нет */
+    fill: #1a1a1a;
+    stroke: none;
 }
 
 .notation-layer .tuplet-bracket {

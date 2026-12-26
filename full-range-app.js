@@ -3427,6 +3427,31 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
         });
     }
 
+    // Дуга лиги (фразировочной или связующей): залитая фигура, толще
+    // в середине и сходящая на нет к концам. Внешняя дуга - как раньше
+    // (контрольные точки c1y/c2y), внутренняя - та же дуга со сдвигом
+    // к хорде. t0/t1 - толщина на концах: 0 - острие, thickness - полная
+    // толщина (для половинок лиги на переносе строки). above - дуга
+    // сверху нот (внешняя сторона вверх)
+    arcMarkup(className, x1, y1, c1y, x2, y2, c2y, above, thickness, t0 = 0, t1 = 0) {
+        const dir = above ? 1 : -1;
+        const cx1 = x1 + (x2 - x1) / 3;
+        const cx2 = x1 + 2 * (x2 - x1) / 3;
+        // Сдвиг контрольных точек внутренней дуги: при острых концах
+        // (t0 = t1 = 0) 4/3 даёт в середине толщину thickness; если один
+        // край полный (t = thickness), 7/6 - иначе край не дотянет
+        const k = (t0 > 0 || t1 > 0) ? thickness * 7 / 6 : thickness * 4 / 3;
+        const inner1 = c1y + dir * k;
+        const inner2 = c2y + dir * k;
+        const iy1 = y1 + dir * t0;
+        const iy2 = y2 + dir * t1;
+        return '<path class="' + className + '" d="M ' + x1.toFixed(1) + ' ' + y1.toFixed(1) +
+            ' C ' + cx1.toFixed(1) + ' ' + c1y.toFixed(1) + ', ' + cx2.toFixed(1) + ' ' + c2y.toFixed(1) + ', ' +
+            x2.toFixed(1) + ' ' + y2.toFixed(1) +
+            ' C ' + cx2.toFixed(1) + ' ' + inner2.toFixed(1) + ', ' + cx1.toFixed(1) + ' ' + inner1.toFixed(1) + ', ' +
+            x1.toFixed(1) + ' ' + iy1.toFixed(1) + ' Z"/>';
+    }
+
     tieArc(note, next, systemRect) {
         const a = this.noteBox(note, systemRect);
         const b = this.noteBox(next, systemRect);
@@ -3439,10 +3464,9 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
         // Концы дуги садим на края головок, а не в их середины
         const x1 = a.left + a.width * 0.62;
         const x2 = b.left + b.width * 0.38;
-        return '<path class="tie" d="M ' + x1.toFixed(1) + ' ' + y1.toFixed(1) +
-            ' C ' + (x1 + (x2 - x1) / 3).toFixed(1) + ' ' + (y1 + lift).toFixed(1) + ', ' +
-            (x1 + 2 * (x2 - x1) / 3).toFixed(1) + ' ' + (y2 + lift).toFixed(1) + ', ' +
-            x2.toFixed(1) + ' ' + y2.toFixed(1) + '"/>';
+        // Связующая тоже сужается к концам: залитая фигура-серп
+        return this.arcMarkup('tie', x1, y1, y1 + lift, x2, y2, y2 + lift,
+            !below, 3.0);
     }
 
     // Край препятствия для лиги: головка, штиль с ребром, знак артикуляции.
@@ -3489,10 +3513,7 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
         const peak = extreme + (above ? -(clearance + 8) : (clearance + 8));
         const x1 = a.left + a.width * 0.5;
         const x2 = b.left + b.width * 0.5;
-        return '<path class="slur" d="M ' + x1.toFixed(1) + ' ' + yStart.toFixed(1) +
-            ' C ' + (x1 + (x2 - x1) / 3).toFixed(1) + ' ' + peak.toFixed(1) + ', ' +
-            (x1 + 2 * (x2 - x1) / 3).toFixed(1) + ' ' + peak.toFixed(1) + ', ' +
-            x2.toFixed(1) + ' ' + yEnd.toFixed(1) + '"/>';
+        return this.arcMarkup('slur', x1, yStart, peak, x2, yEnd, peak, above, 3.2);
     }
 
     // --- знаки «как играть» ---
@@ -3732,10 +3753,11 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
         const y = a.headY + offset;
         const x1 = side === 'right' ? (a.left + a.width * 0.62) : 8;
         const x2 = side === 'right' ? (systemRect.width - 8) : (b.left + b.width * 0.38);
-        return '<path class="tie" d="M ' + x1.toFixed(1) + ' ' + y.toFixed(1) +
-            ' C ' + (x1 + (x2 - x1) / 3).toFixed(1) + ' ' + (y + lift).toFixed(1) + ', ' +
-            (x1 + 2 * (x2 - x1) / 3).toFixed(1) + ' ' + (y + lift).toFixed(1) + ', ' +
-            x2.toFixed(1) + ' ' + y.toFixed(1) + '"/>';
+        // Полная толщина - на краю строки, острие - на ноте
+        const t0 = side === 'right' ? 0 : 3.0;
+        const t1 = side === 'right' ? 3.0 : 0;
+        return this.arcMarkup('tie', x1, y, y + lift, x2, y, y + lift,
+            !below, 3.0, t0, t1);
     }
 
     // Половина фразировочной лиги до края строки: так лига переходит
@@ -3766,10 +3788,12 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
         const yEnd = side === 'right'
             ? peak
             : edges[edges.length - 1] + (above ? -clearance : clearance);
-        return '<path class="slur" d="M ' + x1.toFixed(1) + ' ' + yStart.toFixed(1) +
-            ' C ' + (x1 + (x2 - x1) / 3).toFixed(1) + ' ' + peak.toFixed(1) + ', ' +
-            (x1 + 2 * (x2 - x1) / 3).toFixed(1) + ' ' + peak.toFixed(1) + ', ' +
-            x2.toFixed(1) + ' ' + yEnd.toFixed(1) + '"/>';
+        // На ноте - острие, на краю строки - полная толщина: две половины
+        // лиги сходятся на переносе без утоньшения
+        const t0 = side === 'right' ? 0 : 3.2;
+        const t1 = side === 'right' ? 3.2 : 0;
+        return this.arcMarkup('slur', x1, yStart, peak, x2, yEnd, peak,
+            above, 3.2, t0, t1);
     }
 
     tupletBracket(from, to, actual, systemRect) {
