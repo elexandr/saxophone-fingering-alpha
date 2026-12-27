@@ -59,7 +59,8 @@
     }
 
     function headMarkup(hollow) {
-        return '<ellipse class="glyph-head" cx="0" cy="0" rx="' + HEAD_RX + '" ry="' + HEAD_RY +
+        return '<ellipse class="glyph-head' + (hollow ? ' hollow' : '') + '" cx="0" cy="0" rx="' +
+            HEAD_RX + '" ry="' + HEAD_RY +
             '" transform="rotate(-20)" fill="' + (hollow ? '#ffffff' : '#111111') +
             '" stroke="#111111" stroke-width="1.5"/>';
     }

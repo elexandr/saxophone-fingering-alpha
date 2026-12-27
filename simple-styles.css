@@ -1175,6 +1175,18 @@ body.many-selected .note-anchor .duration-panel {
     fill: #e53e3e;
 }
 
+/* Половинная и целая при проигрывании: центр головки остаётся белым, чтобы
+   длительность читалась, а красный контур становится толще только внутрь.
+   rx/ry уменьшены на половину прибавки обводки (было 1.5 → стало 3.2;
+   внешний край головки тот же: 8 + 0.75 = 7.15 + 1.6, 6 + 0.75 = 5.15 + 1.6) */
+.note-anchor.playing .glyph-head.hollow {
+    fill: #ffffff;
+    stroke: #e53e3e;
+    stroke-width: 3.2;
+    rx: 7.15px;
+    ry: 5.15px;
+}
+
 .note-label {
     position: absolute;
     left: 50%;
