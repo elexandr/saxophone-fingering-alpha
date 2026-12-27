@@ -1478,6 +1478,10 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
         };
         
         this.buildElementDom(note);
+        // Массовая загрузка (файл, автосохранение, откат) - без анимации
+        // появления: она сдвигает ноту на 10px через transform, и нарисованные
+        // в этот момент рёбра, лиги и знаки съезжают (раздел 12)
+        if (options.silent) note.element.classList.remove('fade-in');
         this.insertElement(note, insertIndex, !!options.silent);
         
         if (!options.silent) {
@@ -1526,6 +1530,8 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
         };
         
         this.buildElementDom(rest);
+        // Паузы при тихой загрузке тоже без анимации появления
+        if (options.silent) rest.element.classList.remove('fade-in');
         this.insertElement(rest, insertIndex, !!options.silent);
         
         if (!options.silent) {
@@ -1598,6 +1604,11 @@ document.getElementById('count-in-on').addEventListener('change', (e) => {
         ['touchend', 'touchmove', 'touchcancel'].forEach((type) => {
             anchor.addEventListener(type, () => this.clearLongPress(), { passive: true });
         });
+        
+        // Анимация появления сдвигает ноту (transform: translateY), поэтому
+        // рёбра и лиги, нарисованные во время неё, съезжают на 10px.
+        // После окончания анимации перерисовываем слой знаков заново
+        anchor.addEventListener('animationend', () => this.drawNotationCurves());
         
         this.bindDurationPanel(anchor, element);
         
