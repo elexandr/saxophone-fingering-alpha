@@ -24,13 +24,15 @@
     var DIVISIONS = 480;
 
     var LETTERS = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
+    // Значения <type> по MusicXML: именно 16th/32nd/64th, а не sixteenth
     var TYPE_BY_DENOMINATOR = {
         1: 'whole',
         2: 'half',
         4: 'quarter',
         8: 'eighth',
-        16: 'sixteenth',
-        32: 'thirty-second'
+        16: '16th',
+        32: '32nd',
+        64: '64th'
     };
 
     // Доли одной ноты: длительность, точки и отношение триоли.
@@ -160,21 +162,33 @@
         var open = elements.map(function () { return 0; });
         var close = elements.map(function () { return 0; });
         var stack = [];
-        var counter = 0;
+        var used = {}; // MusicXML: номер лиги 1..16; освободившиеся переиспользуем
+
+        function takeNumber() {
+            for (var number = 1; number <= 16; number++) {
+                if (!used[number]) {
+                    used[number] = true;
+                    return number;
+                }
+            }
+            // Больше 16 одновременных лиг в мелодии не бывает; на всякий случай
+            return 16;
+        }
 
         for (var i = 0; i < elements.length; i++) {
             if (elements[i].isRest) continue;
 
             if (elements[i].slurStart) {
-                counter++;
-                stack.push(counter);
-                open[i] = counter;
+                var started = takeNumber();
+                stack.push(started);
+                open[i] = started;
             }
             if (elements[i].slurEnd && stack.length) {
                 var number = stack.pop();
                 close[i] = number;
                 // Если начало и конец на одной ноте, лига вырожденная - не пишем
-                if (open[i] === number) { open[i] = 0; close[i] = 0; }
+                if (open[i] === number) { open[i] = 0; close[i] = 0; used[number] = false; }
+                else used[number] = false;
             }
         }
 
@@ -294,12 +308,13 @@
             notes.push(indent + '    </time-modification>');
         }
 
-        if (!element.isRest && element.noteheadParens) {
-            notes.push(indent + '    <notehead parentheses="yes">normal</notehead>');
-        }
-
+        // По схеме <stem> идёт раньше <notehead>
         if (!element.isRest) {
             notes.push(indent + '    <stem>' + (element.stemUp ? 'up' : 'down') + '</stem>');
+        }
+
+        if (!element.isRest && element.noteheadParens) {
+            notes.push(indent + '    <notehead parentheses="yes">normal</notehead>');
         }
 
         var notations = [];
@@ -332,7 +347,7 @@
             notations.push('            <tuplet type="stop"/>');
         }
         if (options.variant && options.variant > 1) {
-            notations.push('            <other-notation>sax-fingering-variant=' + options.variant + '</other-notation>');
+            notations.push('            <other-notation type="single">sax-fingering-variant=' + options.variant + '</other-notation>');
         }
 
         if (notations.length) {
@@ -412,7 +427,9 @@
 
         var out = [
             '    <identification>',
-            '        <software>Saxophone Fingering Assistant</software>'
+            '        <encoding>',
+            '            <software>Saxophone Fingering Assistant</software>',
+            '        </encoding>'
         ];
 
         if (fields.length) {
@@ -536,9 +553,10 @@
                     var info = typeForBeats(beats);
 
                     lines.push('            <note>');
+                    // По схеме <chord/> идёт до <pitch/>
+                    if (groupIndex > 0) lines.push('                <chord/>');
                     pitchXml(item.midi).forEach(function (line) { lines.push(line); });
                     lines.push('                <duration>' + ticks + '</duration>');
-                    if (groupIndex > 0) lines.push('                <chord/>');
                     lines.push('                <voice>1</voice>');
                     lines.push('                <type>' + info.type + '</type>');
                     if (info.dots) lines.push('                <dot/>');
@@ -856,6 +874,10 @@
     DENOMINATOR_BY_TYPE['64th'] = 64;
     DENOMINATOR_BY_TYPE['128th'] = 128;
     DENOMINATOR_BY_TYPE['256th'] = 256;
+    // Старые файлы нашего приложения писали длинные имена - читаем и их
+    DENOMINATOR_BY_TYPE['sixteenth'] = 16;
+    DENOMINATOR_BY_TYPE['thirty-second'] = 32;
+    DENOMINATOR_BY_TYPE['sixty-fourth'] = 64;
 
     function parseTiming(noteXml) {
         var type = textOf(noteXml, 'type');
